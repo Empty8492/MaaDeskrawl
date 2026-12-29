@@ -1,0 +1,191 @@
+from pathlib import Path
+import unittest
+
+import cv2
+import numpy as np
+
+from deskrawl.mapnav import analyze
+
+
+_ASSETS = Path(__file__).resolve().parents[1] / "assets" / "map"
+
+
+def _paste(frame, name, x, y):
+    data = np.frombuffer((_ASSETS / f"{name}.png").read_bytes(), np.uint8)
+    template = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    height, width = template.shape[:2]
+    frame[y:y + height, x:x + width] = template
+
+
+def _frame(shell=(-480, 21), *, detail=True, digit=True, go=True):
+    frame = np.zeros((720, 980, 3), dtype=np.uint8)
+    dx, dy = shell
+    for name, x, y in (
+        ("world_map", 900, 9), ("map_close", 1358, 28), ("map_corner", 532, 22),
+        ("inferno_label", 647, 94), ("inferno_icon", 698, 43), ("realm_name", 1231, 577),
+    ):
+        _paste(frame, name, x + dx, y + dy)
+
+    if detail:
+        for name, x, y in (
+            ("gray_crown_name", 763, 112), ("card_corner", 864, 103),
+            ("special_drops", 775, 365),
+        ):
+            _paste(frame, name, x + dx, y + dy)
+        if digit:
+            _paste(frame, "stage_four", 845 + dx, 114 + dy)
+        if go:
+            _paste(frame, "go_label", 786 + dx, 448 + dy)
+            _paste(frame, "go_corner", 697 + dx, 441 + dy)
+    return frame
+
+
+class MapNavigationTests(unittest.TestCase):
+    def test_visually_confirmed_card_and_button_move_with_frame(self):
+        frame = _frame(shell=(-456, 56))
+        before = frame.copy()
+        self.assertEqual(analyze(frame), {
+            "map": True, "inferno": True, "snowtown": False, "gray4": True,
+            "hover4": False, "hero4": False,
+            "go": (354, 518), "node": None, "candidates": [], "pan": None,
+        })
+        np.testing.assert_array_equal(frame, before)
+
+    def test_unconfirmed_difficulty_disqualifies_card(self):
+        frame = _frame()
+        frame[115:131, 167:197] = 0
+        result = analyze(frame)
+        self.assertTrue(result["map"])
+        self.assertFalse(result["inferno"])
+        self.assertFalse(result["gray4"])
+        self.assertIsNone(result["go"])
+
+    def test_wrong_number_and_suffix_disqualify_card(self):
+        wrong = _frame(digit=False)
+        cv2.putText(wrong, "5", (365, 152), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 180, 220), 2)
+        suffix = _frame()
+        _paste(suffix, "stage_four", 379, 135)
+        prefix = _frame(digit=False)
+        cv2.line(prefix, (365, 136), (365, 152), (0, 180, 220), 2)
+        _paste(prefix, "stage_four", 374, 135)
+        for stage in (wrong, suffix, prefix):
+            with self.subTest():
+                result = analyze(stage)
+                self.assertTrue(result["inferno"])
+                self.assertFalse(result["gray4"])
+                self.assertIsNone(result["go"])
+
+    def test_button_evidence_is_required_separately(self):
+        missing = _frame(go=False)
+        disabled = _frame()
+        label = disabled[469:497, 306:354]
+        label[:] = cv2.cvtColor(cv2.cvtColor(label, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+        for frame in (missing, disabled):
+            with self.subTest():
+                result = analyze(frame)
+                self.assertTrue(result["gray4"])
+                self.assertIsNone(result["go"])
+
+    def test_enemy_label_confirms_details_when_header_trim_changes(self):
+        frame = _frame()
+        frame[124:135, 384:443] = 0
+        _paste(frame, "detail_enemy", 286, 185)
+        result = analyze(frame)
+        self.assertTrue(result["gray4"])
+        self.assertEqual(result["go"], (330, 483))
+
+    def test_snowtown_requires_castle_and_centered_name(self):
+        frame = _frame(detail=False)
+        _paste(frame, "snowtown_name", 419, 367)
+        self.assertFalse(analyze(frame)["snowtown"])
+        _paste(frame, "snowtown_castle", 444, 209)
+        self.assertTrue(analyze(frame)["snowtown"])
+
+        moved = _frame(detail=False)
+        _paste(moved, "snowtown_name", 459, 387)
+        _paste(moved, "snowtown_castle", 484, 229)
+        self.assertFalse(analyze(moved)["snowtown"])
+
+    def test_terrain_pan_yields_candidates_without_certifying_a_node(self):
+        frame = _frame(detail=False)
+        _paste(frame, "terrain_shore", 502, 239)
+        _paste(frame, "terrain_inlet", 787, 338)
+        cv2.line(frame, (648, 318), (660, 318), (12, 200, 30), 3)
+        result = analyze(frame)
+        self.assertTrue(result["inferno"])
+        self.assertFalse(result["gray4"])
+        self.assertIsNone(result["go"])
+        self.assertIsNone(result["node"])
+        self.assertEqual(result["candidates"], [(655, 318)])
+
+        frame[338:382, 787:837] = 0
+        self.assertEqual(analyze(frame)["candidates"], [])
+
+    def test_terrain_pan_identifies_confirmed_pin_with_or_without_avatar(self):
+        frame = _frame(detail=False)
+        _paste(frame, "terrain_shore", 502, 239)
+        _paste(frame, "terrain_inlet", 787, 338)
+        cv2.line(frame, (467, 295), (480, 295), (12, 200, 30), 3)
+        self.assertEqual(analyze(frame)["node"], (474, 295))
+        self.assertFalse(analyze(frame)["hero4"])
+
+        _paste(frame, "hero_marker", 459, 290)
+        with_avatar = analyze(frame)
+        self.assertEqual(with_avatar["node"], (474, 295))
+        self.assertTrue(with_avatar["hero4"])
+        self.assertFalse(with_avatar["hover4"])
+        self.assertIsNone(with_avatar["go"])
+
+    def test_hover_exact_stage_requires_no_button_and_rejects_other_digit(self):
+        frame = _frame(detail=False)
+        for name, x, y in (
+            ("hover_name", 431, 188), ("hover_four", 516, 188),
+            ("hover_materials", 330, 233), ("hover_drops", 463, 232),
+        ):
+            _paste(frame, name, x, y)
+        hover = analyze(frame)
+        self.assertTrue(hover["hover4"])
+        self.assertFalse(hover["gray4"])
+        self.assertIsNone(hover["go"])
+
+        frame[188:209, 516:530] = 0
+        cv2.putText(frame, "7", (516, 207), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (220, 220, 220), 2)
+        wrong_hover = analyze(frame)
+        self.assertFalse(wrong_hover["hover4"])
+        self.assertIsNone(wrong_hover["go"])
+
+    def test_map_and_hover_are_recognized_with_hidden_world_map_title(self):
+        frame = _frame(detail=False)
+        frame[30:62, 420:539] = 0
+        for name, x, y in (
+            ("hover_name", 431, 76), ("hover_four", 516, 76),
+            ("hover_materials", 330, 121), ("hover_drops", 463, 120),
+        ):
+            _paste(frame, name, x, y)
+        observation = analyze(frame)
+        self.assertTrue(observation["map"])
+        self.assertTrue(observation["hover4"])
+        self.assertIsNone(observation["go"])
+
+        frame[49:72, 878:900] = 0
+        self.assertFalse(analyze(frame)["map"])
+
+    def test_pan_suggests_direction_when_the_known_pin_is_offscreen(self):
+        frame = _frame(detail=False)
+        _paste(frame, "terrain_ridge", 156, 325)
+        _paste(frame, "terrain_inlet", 329, 287)
+        observation = analyze(frame)
+        self.assertEqual(observation["pan"], (1, 0))
+        self.assertIsNone(observation["node"])
+        self.assertIsNone(observation["go"])
+
+    def test_invalid_frame_and_isolated_text_fail_closed(self):
+        frame = _frame()
+        frame[43:68, 52:78] = 0
+        frame[49:72, 878:900] = 0
+        for candidate in (frame, np.zeros((150, 250), dtype=np.uint8), np.empty((0, 0, 3), np.uint8)):
+            with self.subTest():
+                result = analyze(candidate)
+                self.assertFalse(result["map"])
+                self.assertFalse(result["gray4"])
+                self.assertIsNone(result["go"])

@@ -1,0 +1,28 @@
+{
+  "interface_version": 2,
+  "name": "MaaDeskrawl · 灰 4",
+  "version": "1.0.0",
+  "description": "只接管正在炼狱灰烬之冠 4 原生重复战斗的角色。每次只执行所选的管理操作，独立助手在客户端退出后继续运行。停止请运行「停止灰 4 助手」或使用记录看板。",
+  "controller": [
+    {
+      "name": "Deskrawl · Windows",
+      "type": "Win32",
+      "win32": {
+        "class_regex": "^UnityWndClass$",
+        "window_regex": "^Deskrawl$",
+        "screencap": "FramePool",
+        "mouse": "Seize",
+        "keyboard": "Seize"
+      }
+    }
+  ],
+  "resource": [{"name": "简体中文 · 原生 UI", "path": ["./resource"]}],
+  "agent": {"child_exec": "../.venv/Scripts/python.exe", "child_args": ["-X", "utf8", "./agent.py"]},
+  "task": [
+    {"name": "启动灰 4 独立助手", "entry": "StartGray", "description": "请先进入炼狱灰 4，开启重复关卡。助手持续收取至仓满或手动停止。"},
+    {"name": "打开运行记录", "entry": "OpenBoard"},
+    {"name": "暂停收存", "entry": "SuspendGray"},
+    {"name": "继续收存", "entry": "ResumeGray"},
+    {"name": "停止灰 4 助手", "entry": "StopGray"}
+  ]
+}

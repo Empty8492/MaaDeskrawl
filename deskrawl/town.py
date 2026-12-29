@@ -1,0 +1,435 @@
+"""Grey 4 round trip. Never click a button without a fresh, independent visual check."""
+from __future__ import annotations
+import time
+import uuid
+import re
+import cv2
+import numpy as np
+
+from . import vision as vis
+from .device import Blocked, DATA, save
+from .farm import pause, stamp, TARGET
+from .mapnav import analyze
+
+PARK=(1216,661)
+DRAG=(1235,482,723,910)
+
+def right_panel(frame):
+    return (vis.near(frame,'banktitle',1184,642,4,.89) and
+            vis.near(frame,'take',990,1021,4,.82) and vis.near(frame,'store',1087,1022,4,.77)
+            and vis.near(frame,'bankfoot',1169,1019,4,.86))
+
+def storage(frame):
+    return vis.role(frame) and right_panel(frame)
+
+def channel(frame):
+    # Two continuous black rows and two bright parallel edges, unaffected by
+    # the moving progress fill. The position is relative to the client frame.
+    area=frame[1031:1049,898:1020]
+    if area.shape[:2]!=(18,122):return False
+    means=area.mean(axis=(1,2))
+    return any(means[i:i+2].max()<12 and means[i+2]>90 and means[i+11]>90
+               for i in range(5))
+
+def animated_battle(first,second):
+    if not vis.lava(first) or not vis.lava(second):return False
+    # A black loading screen, map card, or static hero alone cannot count.
+    region=cv2.absdiff(first[880:1020,984:1530],second[880:1020,984:1530])
+    return bool((region.max(axis=2)>38).mean()>.095)
+
+def roof(frame):
+    strength, center=vis.locate(frame,'snowroof',(300,730,1170,911))
+    if strength<.73 or center is None:
+        # The camera pans after the hero walks to the grocer. The roof and
+        # surrounding snow are independently checked before a chest hover.
+        match,p=vis.locate(frame,'shop-roof',(850,733,1390,839))
+        if match<.87 or p is None:return None
+        x,y=p[0]-32,p[1]+114
+        if (frame[y+67:y+99,x-100:x+131,0]>150).mean()<.45:return None
+        return x+3,y+25
+    x,y=center
+    zone=frame[y+139:y+180,x-207:x+175]
+    if not zone.size or (zone[:,:,0]>139).mean()<.33:return None
+    return (x-70,y+117)
+
+def chest_hover(frame,point):
+    x,y=point
+    return vis.locate(frame,'chest_tip',(x-50,y-91,x+54,y-17))[0]>.83
+
+def page(frame):
+    return highlighted_page(frame) if storage(frame) else None
+
+def highlighted_page(frame):
+    if not right_panel(frame):return None
+    found=[]
+    for idx in range(8):
+        x=1001+39*idx
+        patch=frame[968:1010,x-19:x+19].astype(np.int16)
+        b,g,r=cv2.split(patch)
+        if np.count_nonzero((r>140)&(g>125)&(b<78))>35:found.append(idx+1)
+    return found[0] if len(found)==1 else None
+
+def tab_visible(frame,num):
+    return storage(frame) and 1<=num<=8 and vis.near(frame,f'tab{num}',994+39*(num-1),981,6,.87)
+
+def page_count(frame,reader):
+    crop=cv2.cvtColor(frame[978:1000,1406:1458],cv2.COLOR_BGR2GRAY)
+    txt,score=reader._ocr([cv2.resize(crop,(156,66),interpolation=cv2.INTER_CUBIC)])[0]
+    m=re.fullmatch(r'(\d{1,2})/50',txt.strip())
+    return int(m[1]) if m and score>=.87 and int(m[1])<=50 else None
+
+def read_storage(frame,reader):
+    if not storage(frame):return None
+    bag=vis.scan_grid(frame,499,767)
+    cells=vis.scan_grid(frame,1009,733,5)
+    tab=page(frame)
+    if tab is None or bag.count is None or vis.counter(frame,reader)!=bag.count:return None
+    count=page_count(frame,reader)
+    if count is None:count=cells.count
+    if count is None or (cells.count is not None and abs(count-cells.count)>2):return None
+    return dict(bag=bag.count,occupied=count,page=tab)
+
+def confirmed_full(pages):
+    return len(pages)==8 and all(pages.get(str(i))==50 for i in range(1,9))
+
+class Town:
+    def __init__(self,app):
+        self.app=app
+        self.dev=app.dev
+        self.last_attempt=0
+        self.stuck_since=None
+
+    @property
+    def s(self):return self.app.session
+
+    def advance(self,to,**updates):
+        self.s.update(updates,stage=to,stage_at=time.time())
+        self.app.persist()
+        self.app.db.event("stage",dict(stage=to,trip=self.s['id'],**updates))
+        self.stuck_since=None
+
+    def wait_state(self,why):
+        if self.stuck_since is None:self.stuck_since=time.monotonic()
+        if time.monotonic()-self.stuck_since>60:
+            self.hold(why)
+            return
+        raise Blocked(why)
+
+    def hold(self,why):
+        self.app.evidence_frame('paused-'+self.s['stage'],self.app.frame())
+        self.app.db.note("停止输入，保留现场 · "+why)
+        self.advance('hold',hold_reason=why,previous=self.s['stage'])
+
+    def step(self):
+        stage=self.s['stage']
+        if stage=='hold':
+            self.app.status('需核对现场',self.s['hold_reason'])
+            pause(5)
+            return
+        if stage=='native':
+            self.app.passive=True
+            self.app.status('仓满 · 原生续战','已停止收存，不再发送游戏输入')
+            pause(8)
+            return
+        self.app.status({'full':'核对满包','return':'返回维尔达克之城','town':'雪城收取',
+                         'sell':'先卖后存 · 核对新进包装备',
+                         'bank':'核对仓库','deposit':'复核入库','recheck':'复查马车卸货',
+                         'map':'寻找灰烬之冠 4','enter':'核实重进目标','arrival':'等待灰 4 开战'}[stage],
+                        self.s.get('reason','只核验本趟白名单物品，逐件存入'))
+        frame=self.app.frame()
+        getattr(self,'do_'+stage)(frame)
+
+    def do_full(self,frame):
+        if not self.app.battlefield(frame) or vis.overlay(frame):return self.wait_state("等待满包战斗画面")
+        if not vis.role(frame):
+            if frame[365:658,520:850].mean()>6:return self.wait_state('等待背包可用')
+            self.dev.key('I');pause(.7);return
+        grid=vis.bag(frame)
+        expected=self.s.get('requested_size',60) if self.s.get('trial') else 60
+        if not grid or grid.count!=expected or vis.counter(frame,self.app.reader)!=expected:
+            return self.wait_state('满包复核尚未通过')
+        if not self.app.trusted:
+            self.app.check_map()
+            return
+        self.dev.key('I')
+        pause(.65)
+        f=self.app.frame()
+        if vis.role(f) or vis.overlay(f):return self.wait_state('等待物品栏关闭')
+        if vis.combat_log(f):
+            self.dev.key('C');pause(.65)
+        self.advance('return',returns=0,last_return=0)
+
+    def do_return(self,frame):
+        if roof(frame):
+            self.app.evidence_frame('town',frame)
+            self.advance('sell',returned=True)
+            return
+        if channel(frame) or time.time()-self.s['last_return']<12:return
+        if not vis.lava(frame) or vis.overlay(frame) or vis.role(frame) or vis.combat_log(frame):
+            return self.wait_state("回城读条或场景不明")
+        if self.s['returns']>=3:return self.hold('回城连续被打断')
+        if self.s['returns']:
+            pause(.8)
+            check=self.app.frame()
+            if not animated_battle(frame,check) or channel(check) or vis.overlay(check):
+                return self.wait_state("回城状态不明，不重发 R")
+        self.s['returns']+=1
+        self.s['last_return']=time.time()
+        self.app.persist()
+        self.dev.key('R')
+        pause(5.6)
+
+    def do_sell(self,frame):
+        from .merchant import settle
+        settle(self,frame)
+
+    def do_town(self,frame):
+        # With a full inventory the chest under the pointer becomes an occupied
+        # bag slot as soon as the two panels open. Its tooltip masks the title.
+        if right_panel(frame) and not storage(frame) and self.dev.owns(PARK):
+            self.dev.hover(PARK)
+            pause(.48)
+            frame=self.app.frame()
+        if storage(frame):self.s.pop("stash_pages",None);self.advance("bank");return
+        point=roof(frame)
+        if point is None:return self.wait_state('未识别雪城储物箱')
+        self.dev.hover(point)
+        pause(.28)
+        f=self.app.frame()
+        if not chest_hover(f,point):return self.wait_state("尚未出现储物箱悬停文字")
+        self.dev.click(point,lambda view:roof(view) is not None and chest_hover(view,point))
+        pause(.7)
+        f=self.app.frame()
+        if right_panel(f) and self.dev.owns(PARK):
+            self.dev.hover(PARK)
+            pause(.4)
+            f=self.app.frame()
+        if storage(f):
+            self.s.pop('stash_pages',None)
+            self.advance('bank')
+        else:return self.wait_state("等待储物箱面板")
+
+    def stable_bank(self):
+        self.dev.hover(PARK)
+        pause(.28)
+        im=self.app.frame()
+        before=read_storage(im,self.app.reader)
+        pause(.46)
+        image=self.app.frame()
+        now=read_storage(image,self.app.reader)
+        if before is None or now!=before:
+            raise Blocked("仓库页码、背包网格或计数未稳定")
+        return image,now
+
+    def available_pages(self,initial,label):
+        """Measure page utilization from visible counters. Never move an item to inspect it."""
+        pages={str(initial['page']):initial['occupied']}
+        first=self.app.frame()
+        if page(first)!=initial['page']:raise Blocked('扫描前仓页已经变化')
+        save(self.app.evidence/f'{label}-page{initial["page"]}.png',first[625:1068,965:1474])
+        order=[p for p in range(1,9) if p!=initial['page']]
+        for num in order:
+            f=self.app.frame()
+            if not storage(f):raise Blocked('仓库窗口已变化')
+            if not tab_visible(f,num):continue
+            xy=(1001+39*(num-1),989)
+            self.dev.click(xy,lambda i:tab_visible(i,num))
+            pause(.25)
+            a=self.app.frame()
+            if page(a)!=num:
+                self.dev.hover(PARK)
+                pause(.42)
+                a=self.app.frame()
+            if page(a)!=num:raise Blocked('未确认切到目标仓页')
+            v1=page_count(a,self.app.reader)
+            pause(.22)
+            b=self.app.frame()
+            if not storage(b) or page(b)!=num:raise Blocked('仓页未稳定')
+            v2=page_count(b,self.app.reader)
+            grid=vis.scan_grid(b,1009,733,5)
+            if v1==v2 and v1 is not None and (grid.count is None or abs(v1-grid.count)<=2):
+                pages[str(num)]=v2
+            elif grid.count is not None and grid.count in (v1,v2):pages[str(num)]=grid.count
+            vis_image=b[625:1068,965:1474]
+            save(self.app.evidence/f'{label}-page{num}.png',vis_image)
+        self.app.db.event('pages',dict(trip=self.s['id'],label=label,pages=pages))
+        return pages
+
+    def change_page(self,num):
+        if page(self.app.frame())==num:return
+        self.dev.click((1001+39*(num-1),989),lambda v:tab_visible(v,num))
+        pause(.55)
+        if page(self.app.frame())!=num:raise Blocked('仓库切页待核')
+
+    def do_bank(self,frame):
+        from .stash import run_bank
+        return run_bank(self,frame)
+
+    def do_deposit(self,frame):
+        """Older versions persisted this stage before a bulk action. No replay."""
+        current=read_storage(frame,self.app.reader) if storage(frame) else None
+        latest=(f"可见第 {current['page']} 页 {current['occupied']}/50，背包 {current['bag']}/60"
+                if current else "目前无法辨认仓库计数")
+        self.hold('旧版存入进度仅作现场核对；'+latest+'。没有再次发送物品操作。')
+
+    def close_bank(self,im,info):
+        if not storage(im):return self.wait_state('等待关闭储物箱')
+        self.s['after']=info['bag']
+        self.dev.key('ESC')
+        self.advance('recheck',empty_checks=0)
+        pause(.8)
+
+    def do_recheck(self,frame):
+        if storage(frame):
+            self.dev.key("ESC")
+            pause(.8)
+            return
+        if self.s.get('no_space'):
+            self.advance('map');return
+        if roof(frame) and not vis.role(frame):
+            self.s['confirmed_town']=True
+            self.dev.key('I');pause(.66)
+            frame=self.app.frame()
+        g=vis.bag(frame)
+        if g is None or g.count is None or not self.s.get('confirmed_town') or vis.lava(frame):
+            return self.wait_state("补收前等待雪城背包")
+        self.dev.key('SPACE')
+        pause(.85)
+        after=self.app.frame()
+        post=vis.bag(after)
+        if not post or post.count is None or post.count!=vis.counter(after,self.app.reader):
+            return self.wait_state("等待马车和地面补收")
+        from .desk_harvest import changes as inventory_changes
+        if post.count>=self.s['after'] and inventory_changes(frame,after,self.app.reader):
+            self.s["batch"]=self.s.get("batch",0)+1
+            self.app.record_harvest(frame,after)
+            self.dev.key('I');pause(.72)
+            if self.s["batch"]>5:return self.hold("补收次数异常")
+            self.advance('sell')
+            return
+        if post.count!=self.s['after']:return self.hold("补收时背包出现未知变化")
+        self.s['empty_checks']+=1
+        if self.s['empty_checks']<3:
+            pause(1.1)
+            return
+        self.dev.key("I");pause(.65)
+        self.advance("map")
+
+    def do_map(self,frame):
+        info=analyze(frame)
+        if not info['map']:
+            if not roof(frame):return self.wait_state('等待雪城或地图')
+            self.dev.key('M');pause(.8)
+            frame=self.app.frame()
+            info=analyze(frame)
+        if not info['inferno']:return self.wait_state("不是炼狱世界地图")
+        if info['gray4'] and info['go']:
+            self.advance('enter');return
+        centered=info.get('snowtown') or vis.near(frame,'townname',894,697,6,.89)
+        if centered or info.get('pan'):
+            if self.s.get('pans',0)>=4:return self.hold("多次平移后仍未定位目标")
+            if centered:
+                x,y,x2,y2=DRAG
+            else:
+                dx,dy=info['pan']
+                x,y=959-165*dx,676-120*dy
+                x2,y2=959+165*dx,676+120*dy
+            self.dev.hover((x,y))
+            if not self.dev.owns((x,y)) or not self.dev.owns((x2,y2)) or not analyze(self.app.frame())['inferno']:
+                return self.wait_state("拖动区域不是游戏地图")
+            self.dev.check()
+            self.s['pans']=self.s.get('pans',0)+1
+            self.app.persist()
+            if not self.dev.ctrl.post_swipe(x,y,x2,y2,620).wait().succeeded:
+                return self.wait_state("地图拖动未确认")
+            self.dev.sent()
+            pause(1.5)
+            frame=self.app.frame()
+            info=analyze(frame)
+        pos=info['node']
+        if not info['inferno'] or not pos:return self.wait_state('地图中未定位灰 4')
+        self.app.evidence_frame('node',frame)
+        self.dev.hover(pos)
+        pause(.25)
+        def intended(view):
+            hovered=analyze(view)
+            return hovered['inferno'] and hovered['hover4'] and vis.locate(
+                view,'nodehover',(max(529,pos[0]-200),max(368,pos[1]-218),
+                                  min(1386,pos[0]+200),min(966,pos[1]+205)))[0]>.82
+        if not intended(self.app.frame()):return self.wait_state('灰 4 悬停标题未核实')
+        self.dev.click(pos,intended)
+        pause(.62)
+        next_im=self.app.frame()
+        if not analyze(next_im)['gray4']:return self.wait_state('点选后未见灰 4 详情')
+        self.advance('enter')
+
+    def travel_interrupted(self,frame):
+        return False
+
+    def do_enter(self,frame):
+        info=analyze(frame)
+        if not (info['inferno'] and info['gray4'] and info['go']):
+            return self.wait_state('等待灰 4 前往按钮')
+        self.app.evidence_frame('travel',frame)
+        point=info['go']
+        def same(view):
+            state=analyze(view)
+            return state['inferno'] and state['gray4'] and state['go']==point
+        self.dev.click(point,same,lambda:self.advance('arrival'))
+        for _ in range(8):
+            f=self.app.frame()
+            if self.travel_interrupted(f):
+                return
+            if vis.near(f,'enter-name',788,849,8,.8):
+                self.app.evidence_frame('area-title',f)
+                break
+            pause(.31)
+        pause(4.5)
+
+    def do_arrival(self,frame):
+        if not vis.lava(frame) or vis.overlay(frame):return self.wait_state('等待服务器确认进图，不重复点前往')
+        pause(.82)
+        if not animated_battle(frame,self.app.frame()):return self.wait_state('等待新战斗动画')
+        self.app.check_map()
+        f=self.app.frame()
+        if not vis.lava(f):return self.wait_state('等待灰 4 战场')
+        self.app.evidence_frame("reentry",f)
+        self.finish_arrival(f)
+
+    def finish_arrival(self,f):
+        receipts=self.s.get('receipts',[])
+        if self.s.get('no_space') and not (receipts and self.app.last_count<=self.s['initial']):
+            self.app.passive=True
+            self.advance('native')
+            self.app.db.note("仓满，已回到灰 4。游戏继续使用原生重复关卡。")
+            return
+        observed=any(r['freed']>0 and (r['increase']>0 or (
+            len(r.get('pages_before',{}))==len(r.get('pages_after',{}))==8 and
+            r['pages_after']==r['pages_before'] and r['after']['bag']<=self.s.get('initial',5))) for r in receipts)
+        single_receipts=bool(receipts) and all('destination' in r and r.get('freed')==1 for r in receipts)
+        kept_with_space=(self.s.get('stash_reviewed') is True and
+                         type(self.app.last_count) is int and self.app.last_count<60)
+        if not self.s.get('returned') or not (observed or single_receipts or kept_with_space):
+            return self.hold("未能核实本趟整理与背包余量")
+        duration=round(time.time()-self.s['start'])
+        units=sum(r['units'] for r in receipts) if all(type(r.get('units')) is int for r in receipts) else None
+        summary=dict(map=self.s.get("map",TARGET),mode=self.s.get("mode"),stored_slots=sum(r['freed'] for r in receipts),stored_items=units,
+                     stash_reviewed=self.s.get('stash_reviewed',False),stash_skipped=self.s.get('stash_skipped',[]),
+                     sold=self.s.get('sold',[]),opened=self.s.get('opened',[]),trial=self.s.get('trial',False),
+                     returned=True,reentered=True,evidence=str(self.app.evidence),duration=duration,
+                     batches=[r for r in receipts if r['freed']],receipts=receipts,finished=stamp())
+        self.app.db.finish_trip(summary,self.s['id'])
+        if self.s.get('no_space'):
+            self.app.passive=True
+            self.advance('native')
+            self.app.db.note("本趟收存已完成，仓库现已满，交回原生重复关卡。")
+            return
+        self.app.session=dict(id=uuid.uuid4().hex,start=time.time(),initial=self.app.last_count,stage='farm',
+                              protected_baseline=self.s.get('protected_baseline'))
+        self.app.evidence=DATA/'trips'/self.s['id']
+        self.app.evidence.mkdir(exist_ok=True,parents=True)
+        self.app.last_grid=None
+        self.app.last_frame=None
+        self.app.runreader.update(f)
+        self.app.persist()
+        self.stuck_since=None

@@ -1,0 +1,376 @@
+.loot-ledger {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.loot-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.loot-summary > div {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+}
+.loot-summary dt {
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.loot-summary dd {
+  margin: 0;
+  font: 600 clamp(21px, 3vw, 28px)/1.35 var(--display);
+  overflow-wrap: anywhere;
+}
+.loot-summary small {
+  color: var(--muted);
+  font: 12px var(--font);
+}
+.loot-ledger-heading {
+  gap: 10px;
+}
+.loot-ledger-heading .section-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.loot-ledger-heading .section-tabs button[aria-pressed='true'] {
+  background: #35312b;
+  color: var(--bright);
+}
+.loot-toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.loot-quick-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 22px 8px;
+}
+.loot-quick-filters .loot-high-filter {
+  background: color-mix(in srgb, var(--mint) 10%, var(--panel));
+  border-color: color-mix(in srgb, var(--mint) 45%, var(--border));
+  color: var(--mint);
+  font-weight: 600;
+}
+.loot-quick-filters .button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--mint) 20%, var(--panel));
+  border-color: var(--mint);
+  color: var(--mint);
+}
+.loot-high-count {
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+.loot-excluded-filter {
+  margin-inline-start: auto;
+}
+.loot-filters .search-box input {
+  min-width: 0;
+}
+.loot-filters select {
+  min-height: 36px;
+  padding: 0 10px;
+  color: var(--body);
+  font: inherit;
+  font-size: 13px;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.loot-legend {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  column-gap: 14px;
+  padding: 12px 22px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.loot-market-status:not(:empty) {
+  flex-basis: 100%;
+  margin-top: 4px;
+}
+.loot-table-scroll {
+  max-height: none;
+}
+.loot-table {
+  table-layout: fixed;
+  white-space: normal;
+}
+.loot-table th:first-child {
+  width: 31%;
+}
+.loot-table th:nth-child(2) {
+  width: 24%;
+}
+.loot-table th:nth-child(3) {
+  width: 19%;
+}
+.loot-table td {
+  padding-block: 7px;
+  overflow-wrap: anywhere;
+}
+.loot-item-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 0;
+  text-align: left;
+  color: var(--text);
+}
+.loot-item-link:hover strong {
+  color: var(--bright);
+}
+.loot-item-link .item-icon,
+.loot-recent-list .item-icon {
+  flex: none;
+}
+.loot-item-link small,
+.loot-location {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+.loot-grade {
+  font-weight: 550;
+}
+.loot-grade[data-grade='优秀'],
+.loot-grade[data-grade='罕见'] {
+  color: #8bc3ff;
+}
+.loot-grade[data-grade='稀有'] {
+  color: #f6d678;
+}
+.loot-grade[data-grade*='传奇'],
+.loot-grade[data-grade*='传说'] {
+  color: #ffad63;
+}
+.loot-grade[data-grade='不朽'],
+.loot-grade[data-grade='至宝'] {
+  color: #d1afff;
+}
+.loot-grade[data-grade='超凡'],
+.loot-grade[data-grade*='黑雾'] {
+  color: #fc90c2;
+}
+.loot-grade[data-grade='天界'],
+.loot-grade[data-grade*='神圣'] {
+  color: #73e7ed;
+}
+.loot-grade[data-game='tbh'][data-grade='罕见'] {
+  color: #9bda72;
+}
+.loot-grade[data-game='tbh'][data-grade='稀有'] {
+  color: #8bc3ff;
+}
+.loot-grade[data-game='tbh'][data-grade='传奇'] {
+  color: #f6c553;
+}
+.loot-grade[data-game='tbh'][data-grade='不朽'] {
+  color: #ff9183;
+}
+.loot-market-name {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.loot-price {
+  display: inline-grid;
+  min-width: 0;
+  align-content: start;
+  line-height: 1.45;
+}
+.loot-price strong {
+  font-variant-numeric: tabular-nums;
+  color: var(--mint);
+}
+.loot-price small,
+.loot-subtle {
+  color: var(--muted);
+  font-size: 11px;
+}
+.loot-price small {
+  display: block;
+}
+.loot-amount {
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  font-weight: 600;
+}
+.loot-review {
+  color: var(--accent);
+  font-size: 11px;
+}
+.loot-tag {
+  display: inline-flex;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--raised);
+  color: var(--body);
+  font-size: 11px;
+}
+.loot-row-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.loot-page,
+.loot-page > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.loot-page {
+  justify-content: space-between;
+  min-height: 57px;
+  padding: 8px 22px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.loot-page .button {
+  padding-inline: 8px;
+}
+.loot-preview {
+  padding: 16px 20px;
+  min-width: 0;
+}
+.loot-preview .between {
+  gap: 8px;
+}
+.loot-preview h2,
+.loot-market-panel h3 {
+  margin: 0;
+}
+.loot-market-panel h3 {
+  font-size: 14px;
+}
+.loot-recent-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.loot-recent-list button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 100px) minmax(29px, auto) 15px;
+  align-items: center;
+  gap: 8px;
+  min-height: 47px;
+  width: 100%;
+  padding: 3px 5px;
+  border-radius: 7px;
+  text-align: left;
+}
+.loot-recent-list li + li {
+  border-top: 1px solid var(--line);
+}
+.loot-recent-list button:hover {
+  background: var(--hover);
+}
+.loot-recent-list button > svg {
+  color: var(--dim);
+}
+.loot-recent-name {
+  min-width: 0;
+  display: grid;
+}
+.loot-recent-name strong,
+.loot-recent-name small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.loot-recent-name small {
+  color: var(--muted);
+}
+.loot-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin: 0 0 17px;
+}
+.loot-details dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.loot-details dd {
+  margin: 2px 0 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.loot-detail-note {
+  color: var(--body);
+  overflow-wrap: anywhere;
+}
+.loot-market-panel {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.loot-evidence {
+  margin-top: 14px;
+}
+.loot-evidence img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: 50vh;
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+@media (max-width: 680px) {
+  .loot-summary {
+    gap: 5px;
+  }
+  .loot-summary > div {
+    padding: 8px;
+  }
+  .loot-ledger-heading,
+  .loot-quick-filters,
+  .loot-filters,
+  .loot-legend,
+  .loot-page {
+    padding-inline: 11px;
+  }
+  .loot-table th,
+  .loot-table td {
+    padding-inline: 6px;
+  }
+  .loot-table th:first-child {
+    width: 35%;
+  }
+  .loot-table th:nth-child(3) {
+    width: 17%;
+  }
+  .loot-table .item-icon {
+    display: none;
+  }
+  .loot-preview {
+    padding-inline: 10px;
+  }
+  .loot-recent-list button {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 65px) minmax(25px, auto);
+    gap: 6px;
+  }
+  .loot-recent-list button > svg {
+    display: none;
+  }
+}

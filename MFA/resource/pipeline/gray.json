@@ -1,0 +1,7 @@
+{
+  "StartGray": {"recognition":"DirectHit", "action":"Custom", "custom_action":"GrayController"},
+  "OpenBoard": {"recognition":"DirectHit", "action":"Custom", "custom_action":"GrayController"},
+  "SuspendGray": {"recognition":"DirectHit", "action":"Custom", "custom_action":"GrayController"},
+  "ResumeGray": {"recognition":"DirectHit", "action":"Custom", "custom_action":"GrayController"},
+  "StopGray": {"recognition":"DirectHit", "action":"Custom", "custom_action":"GrayController"}
+}

@@ -1,0 +1,13 @@
+* text=auto
+*.py text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.mjs text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.cmd text eol=crlf
+*.csv text eol=crlf
+*.png binary
+*.webp binary
+/board-ui/dist/index.html linguist-generated=true -diff
+/board-ui/THIRD_PARTY_NOTICES.txt linguist-generated=true -whitespace
