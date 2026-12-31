@@ -12,6 +12,25 @@ from deskrawl.lootreader import LootReader
 
 
 class ReplayLogTests(TestCase):
+    def test_weak_orange_name_requires_two_matching_native_channels(self):
+        first=self._native_crop([1,2,3,4,5,6,7])
+        after=self._native_crop([2,3,4,5,6,7,8])
+        weak=("获得[唇龙戒]",.874)
+        good=("获得[屠龙戒]",.98)
+        for votes,expected in [([good,good],"屠龙戒"),
+                               ([good,weak],"唇龙戒"),
+                               ([good,(good[0],.87)],"唇龙戒"),
+                               ([("获得[屠龙戒]×2",.99)]*2,"唇龙戒"),
+                               ([("获得[虚龙戒]",.99)]*2,"唇龙戒")]:
+            reader=Mock()
+            reader._ocr.side_effect=[[weak],votes]
+            with self.subTest(votes=votes), patch.object(
+                    log,"_item_line",return_value=(np.zeros((26,108),np.uint8),"橙色")):
+                rows=log.read_batch([first,after,after],reader)
+                self.assertEqual([(r["name"],r["count"],r["quality_verified"]) for r in rows],
+                                 [(expected,1,False)])
+                self.assertEqual(reader._ocr.call_count,2)
+
     @staticmethod
     def _native_crop(labels, *, shifted=False, crisp=False):
         panel=np.full((233,304,3),24,np.uint8)

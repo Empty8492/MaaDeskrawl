@@ -119,6 +119,29 @@ def _item_line(row):
     return logitems._item_line(clean)
 
 
+def _check_orange_name(row, image, reader, value):
+    """Check a weak contrast-mask reading against the original colour planes."""
+    from .market_catalog import catalog, EQUIPMENT
+    name,count=value
+    names=catalog("deskrawl").by_name
+    if not names or name in names or len(name)<3 or row.shape!=(18,297,3):
+        return value
+    # Reuse the exact horizontal crop from _item_line, excluding its padding.
+    planes=[row[:,:image.shape[1]-2,c] for c in (0,2)]
+    votes=reader._ocr([np.pad(p,((4,4),(1,1)),constant_values=int(p[0,0])) for p in planes])
+    if len(votes)!=2 or any(score<.95 for _,score in votes):
+        return value
+    a,b=(_parse(text) for text,_ in votes)
+    if not a or a!=b or a[1]!=count:
+        return value
+    candidate=a[0]
+    listings=names.get(candidate)
+    if (listings and all(item.group in EQUIPMENT for item in listings)
+            and len(name)==len(candidate) and sum(x!=y for x,y in zip(name,candidate))==1):
+        return a
+    return value
+
+
 def _read_appended(rows, reader, result, audit, index):
     lines=[]
     for ordinal,row in enumerate(rows):
@@ -134,6 +157,8 @@ def _read_appended(rows, reader, result, audit, index):
     plain=reader._ocr([image for _,image,_ in lines])
     for (ordinal,image,color),(text,confidence) in zip(lines,plain):
         value=_parse(text) if confidence>=.86 else None
+        if value and color=="橙色" and confidence<.90:
+            value=_check_orange_name(rows[ordinal],image,reader,value)
         if value is None and not (confidence>=.86 and text.strip().startswith("出售")):
             extra=[cv2.resize(image,None,fx=2,fy=2,interpolation=cv2.INTER_CUBIC),255-image]
             alternatives=reader._ocr(extra)
