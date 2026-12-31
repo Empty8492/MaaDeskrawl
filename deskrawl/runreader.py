@@ -6,6 +6,7 @@ import unicodedata
 import cv2
 import numpy as np
 
+from . import vision
 from .lootreader import LootReader, _normalize_crop, _REFERENCE_HEIGHT
 
 
@@ -25,14 +26,20 @@ def _duration(text: str) -> float | None:
 
 
 def _log_panel(frame: np.ndarray) -> np.ndarray | None:
-    if frame.ndim != 3 or frame.shape[2] < 3 or frame.shape[0] < 600:
+    if frame.ndim != 3 or frame.shape[2] < 3:
         return None
-    scale = frame.shape[0] / _REFERENCE_HEIGHT
-    left, right = round(150 * scale), round(454 * scale)
-    if frame.shape[1] < right:
-        return None
-    top, bottom = round(425 * scale), round(658 * scale)
-    panel = _normalize_crop(frame[top:bottom, left:right, :3], scale)
+    cropped = frame.shape[:2] == (233, 304)
+    if cropped:
+        panel = frame[:, :, :3]
+    else:
+        if frame.shape[0] < 600:
+            return None
+        scale = frame.shape[0] / _REFERENCE_HEIGHT
+        left, right = round(150 * scale), round(454 * scale)
+        if frame.shape[1] < right:
+            return None
+        top, bottom = round(425 * scale), round(658 * scale)
+        panel = _normalize_crop(frame[top:bottom, left:right, :3], scale)
 
     # Two horizontal metal rails and the white 日志 heading inside a dark header
     # identify the log even when the inventory covers the right-hand scrollbar.
@@ -43,13 +50,31 @@ def _log_panel(frame: np.ndarray) -> np.ndarray | None:
     surround = panel[16:39, 25:100]
     if top_rail < 0.82 or lower_rail < 0.82 or bright < 70 or (surround.max(axis=2) <= 65).mean() < 0.90:
         return None
+    if cropped and (panel.dtype != np.uint8 or not vision.near(panel, "logtitle", 102, 5, 4, .90)):
+        return None
     return panel
+
+
+def _short_row_layout(delta, background):
+    """Verify the short coloured body, dark separators and clear prefix."""
+    if background.shape != (18, 297):
+        return False
+    right_body = background[1:16, 260:278].mean(axis=1)
+    right_borders = (delta[[0, 16, 17], 260:278].max(axis=2) <= -6).mean(axis=1)
+    return bool(right_body.min() >= .90 and right_borders.min() >= .90 and
+                background[1, 9:71].mean() >= .80)
 
 
 def _log_rows(panel: np.ndarray) -> tuple[np.ndarray, ...] | None:
     rows = tuple(panel[53 + row * 24:71 + row * 24, 5:302] for row in range(7))
-    filled = [np.mean(np.max(np.abs(row.astype(np.int16) - _ROW_BACKGROUND), axis=2) <= 15) >= 0.38
-              for row in rows]
+    filled = []
+    for row in rows:
+        delta = row.astype(np.int16) - _ROW_BACKGROUND
+        background = np.abs(delta).max(axis=2) <= 15
+        coverage = background.mean()
+        # A long line leaves less visible fill. Verify the intact frame of
+        # the short row before accepting a small drop in the overall coverage.
+        filled.append(coverage >= .38 or (.35 <= coverage and _short_row_layout(delta, background)))
     occupied = [index for index, has_background in enumerate(filled) if has_background]
     if not occupied:
         body = panel[51:217, 7:297]

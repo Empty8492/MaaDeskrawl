@@ -8,12 +8,47 @@ import cv2
 import numpy as np
 
 from deskrawl.tbh_log import (
-    TBHLog, _chest_templates, _read_event, _records_quality, log_evidence, records_panel,
-    transparent_records_panel, visible_chests,
+    TBHLog, _chest_templates, _read_event, _records_quality, _trim_records_line, log_evidence, records_panel,
+    transparent_records_panel, visible_chests, _transparent_line, _clipped_records_clear,
 )
 
 
 ROOT = Path(__file__).resolve().parents[1] / "runtime"
+
+
+class TransparentEdgeTests(unittest.TestCase):
+    def test_scrolling_chest_suffix_does_not_hide_a_new_system_gain(self):
+        old=_read_event('[战斗]获得了普通宝箱(血之祭司]',.98,'战斗')
+        fresh=_read_event('[战斗]获得了普通宝箱（血之祭司）',.98,'战斗')
+        self.assertEqual(old,fresh)
+        self.assertNotEqual(old,_read_event('[战斗]获得了普通宝箱（眼球）',.98,'战斗'))
+        start=dict(old,records_time='00:02',channel='战斗')
+        middle=dict(fresh,records_time='00:04',channel='战斗')
+        added=dict(_read_event('[系统]获得了暗影之弓',.99,'系统'),records_time='00:07',channel='系统')
+        keys,_=TBHLog.harvest_window(([start,middle],True,True),None)
+        view=([dict(fresh,records_time='00:02',channel='战斗'),middle,added],True,True)
+        keys,gains=TBHLog.harvest_window(view,keys)
+        self.assertEqual(gains,[added])
+        self.assertFalse(TBHLog.harvest_window(view,keys)[1])
+
+    def test_faded_final_pixel_keeps_old_clear_as_an_anchor(self):
+        line = np.zeros((21, 332, 3), np.uint8)
+        line[5:12, -2] = 100
+        line[8, -1] = 30
+        text = '[23:24][战斗]通关了折磨瘟疫之地20（82'
+        self.assertTrue(_clipped_records_clear(text, .978, line)['anchor_only'])
+        self.assertIsNone(_clipped_records_clear(text, .89, line))
+        line[:, -2:] = 0
+        self.assertIsNone(_clipped_records_clear(text, .978, line))
+
+    def test_only_coloured_continuation_extends_name(self):
+        line = np.zeros((21, 350, 3), np.uint8)
+        line[4:13, 326:340] = 125
+        self.assertEqual(_transparent_line(line).shape[1], 332)
+        line[4:13, 334:340] = (255, 255, 0)
+        self.assertEqual(_transparent_line(line).shape[1], 332)
+        line[4:13, 326:334] = (255, 255, 0)
+        self.assertEqual(_transparent_line(line).shape[1], 340)
 
 
 def _sample(name):
@@ -172,6 +207,49 @@ class TBHLogTests(unittest.TestCase):
                          [("永恒弩", "待核"), ("永恒头盔", "稀有"), ("次元弩", "稀有"), ("暴风之杖", "罕见")])
         self.assertFalse(any(e["records_time"] == "19:17" for e in events))
         self.assertEqual(log.fresh(burst, 5), [])
+
+    def test_near_edge_trimmed_clear_preserves_loot_checkpoint(self):
+        log = TBHLog()
+        frame = np.zeros((300, 300, 3), np.uint8)
+        clip = np.zeros((21, 332, 3), np.uint8)
+        clip[8:12, 328] = 255
+        trimmed = _trim_records_line(clip)
+        self.assertEqual(trimmed.shape[1], 331)
+        clip[8:12, 331] = 255
+        other = np.zeros((21, 240, 3), np.uint8)
+        history = [('[23:11][战斗]通关了折磨瘟疫之地20（81', .982), ('[23:13][系统]获得了银锭', .98)]
+        gain = ('[23:14][系统]获得了暴风之杖', .99)
+        with patch('deskrawl.tbh_log._transparent_records') as transparent, \
+                patch.object(log, '_read_record_text') as ocr:
+            transparent.return_value = ([trimmed, other], (0, 0, 332, 60))
+            ocr.return_value = history
+            checkpoint, initial = log.harvest_window(log.harvest_view(frame), None)
+            self.assertIsNotNone(checkpoint)
+            self.assertEqual(initial, [])
+
+            transparent.return_value = ([clip, other, other, other], (0, 0, 332, 120))
+            ocr.return_value = history + [gain, gain]
+            checkpoint, added = log.harvest_window(log.harvest_view(frame), checkpoint)
+            self.assertEqual([event['loot'] for event in added], ['暴风之杖', '暴风之杖'])
+            self.assertEqual(log.harvest_window(log.harvest_view(frame), checkpoint)[1], [])
+
+    def test_worker_does_not_receive_a_new_transparent_clear_anchor(self):
+        log = TBHLog()
+        frame = np.zeros((300, 300, 3), np.uint8)
+        row = np.zeros((21, 331, 3), np.uint8)
+        row[5:15, -3] = 255
+        history = [('[23:11][系统]获得了银锭', .99), ('[23:12][系统]获得了铁锭', .99)]
+        clipped = ('[23:13][战斗]通关了折磨瘟疫之地20（81', .99)
+        with patch('deskrawl.tbh_log._transparent_records') as transparent, \
+                patch.object(log, '_read_record_text') as ocr:
+            transparent.return_value = ([row, row], (0, 0, 332, 60))
+            ocr.return_value = history
+            self.assertEqual(len(log.update(frame)), 2)
+
+            transparent.return_value = ([row, row, row], (0, 0, 332, 90))
+            ocr.return_value = history + [clipped]
+            self.assertEqual(log.update(frame), [])
+            self.assertTrue(log.harvest_view(frame)[0][-1]['anchor_only'])
 
     def test_records_and_compact_views_rebaseline_at_layout_changes(self):
         log = TBHLog()

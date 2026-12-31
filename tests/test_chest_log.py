@@ -2,7 +2,7 @@
 from pathlib import Path
 from tempfile import gettempdir
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -12,6 +12,24 @@ from deskrawl.lootreader import LootReader
 
 
 class ReplayLogTests(TestCase):
+    @staticmethod
+    def _native_crop(labels, *, shifted=False, crisp=False):
+        panel=np.full((233,304,3),24,np.uint8)
+        panel[2:5,12:277]=(157,161,173)
+        panel[227:230,12:277]=(140,144,155)
+        title=log.vision.template("logtitle")
+        panel[5:44,102:220]=title if crisp else cv2.GaussianBlur(title,(5,5),1.1)
+        for index,label in enumerate(labels):
+            y=53+24*index
+            row=panel[y:y+18,5:302]
+            row[:]=(53,76,96)
+            row[1:16]=(79,112,141)
+            cv2.putText(row,f"Gain item {label}",(12,13),cv2.FONT_HERSHEY_SIMPLEX,.42,(35,215,236),1,cv2.LINE_AA)
+            if shifted:
+                region=row[5:10,17:66]
+                region[:]=np.minimum(region.astype(np.int16)+10,255)
+        return panel
+
     def _run(self, windows):
         texts={5:"获得[神话代币 x3]",6:"获得 [深红卫士护肩]",7:"获得[神话代币]×2",
                8:"出售[腰带]获得337金",9:"获得[深红卫士护肩]"}
@@ -52,6 +70,102 @@ class ReplayLogTests(TestCase):
         values,report=self._run([None,[6],[6,7]])
         self.assertEqual(values,[("神话代币",2)])
         self.assertFalse(report["baseline"])
+
+    def test_native_crop_accepts_soft_title_and_only_reads_the_new_rows(self):
+        first=self._native_crop([1,2,3,4,5,6,7])
+        latest=self._native_crop([3,4,5,6,7,8,8],shifted=True)
+        score,_=log.vision.locate(first,"logtitle")
+        self.assertGreaterEqual(score,.90)
+        self.assertLess(score,.92)
+        reader=Mock()
+        reader._ocr.return_value=[("获得[神话宝箱]",.98)]*2
+        audit={}
+        items=log.read_batch([first,latest,latest],reader,audit)
+        self.assertEqual([(item["name"],item["count"]) for item in items],[("神话宝箱",1)]*2)
+        self.assertTrue(audit["complete"])
+        self.assertEqual((audit["visible_frames"],audit["appended_rows"]),(3,2))
+        reader._ocr.assert_called_once()
+        self.assertEqual(len(reader._ocr.call_args.args[0]),2)
+
+    def test_native_crop_rejects_missing_anchors_and_an_overlapped_prefix(self):
+        first=self._native_crop([1,2,3,4,5,6,7],crisp=True)
+        for area in (np.s_[2:5,12:277],np.s_[227:230,12:277],np.s_[5:44,102:220]):
+            hidden=first.copy()
+            hidden[area]=24
+            self.assertFalse(log.visible(hidden))
+        latest=self._native_crop([3,4,5,6,7,8,8],shifted=True)
+        y=53+24*5
+        latest[y+1:y+4,14:76]=235
+        reader=Mock()
+        reader._ocr.return_value=[("获得[神话宝箱]",.98)]
+        audit={}
+        items=log.read_batch([first,latest,latest],reader,audit)
+        self.assertEqual([(item["name"],item["row"]) for item in items],[("神话宝箱",1)])
+        self.assertEqual(audit["unread_rows"],1)
+        self.assertFalse(audit["complete"])
+        reader._ocr.assert_called_once()
+        self.assertEqual(len(reader._ocr.call_args.args[0]),1)
+
+    def test_long_short_layout_row_preserves_overlap_only_with_clear_edges(self):
+        first=self._native_crop([1,2,3,4,5,6,7])
+        latest=self._native_crop([3,4,5,6,7,8,9],shifted=True)
+        for panel,index in ((first,5),(latest,3)):
+            y=53+24*index
+            row=panel[y:y+18,5:302]
+            row[1:16]=log.runreader._ROW_BACKGROUND
+            # Approximate a dense log line with separated strokes in the body.
+            for x in range(12,252,4):
+                row[2:16,x:x+3]=(35,215,236)
+            coverage=(np.abs(row.astype(np.int16)-log.runreader._ROW_BACKGROUND).max(axis=2)<=15).mean()
+            self.assertGreaterEqual(coverage,.35)
+            self.assertLess(coverage,.38)
+        reader=Mock()
+        reader._ocr.return_value=[("获得[抛光的钻石菱形]",.98),("获得[抛光的蓝宝石菱形]",.98)]
+        audit={}
+        items=log.read_batch([first,latest,latest],reader,audit)
+        self.assertEqual([(item["name"],item["count"]) for item in items],
+                         [("抛光的钻石菱形",1),("抛光的蓝宝石菱形",1)])
+        self.assertTrue(audit["complete"])
+        self.assertEqual(audit["appended_rows"],2)
+        reader._ocr.assert_called_once()
+        self.assertEqual(len(reader._ocr.call_args.args[0]),2)
+
+        covered=latest.copy()
+        y=53+24*3
+        covered[y+8:y+10,265:283]=24
+        self.assertFalse(log.visible(covered))
+
+    def test_four_retained_rows_allow_isolated_antialiasing_drift(self):
+        first=self._native_crop([1,2,3,4,5,6,7])
+        latest=self._native_crop([4,5,6,7,8,9,10])
+        for index in range(4):
+            y=53+24*index
+            row=latest[y:y+18,5:302]
+            row[1:16]=np.minimum(row[1:16].astype(np.int16)+2,255)
+            contrast=np.abs(row.astype(np.int16)-log.runreader._ROW_BACKGROUND).max(axis=2)
+            ink_y,ink_x=np.argwhere(contrast>=55)[0]
+            row[ink_y,ink_x,0]+=23
+
+        names=("抛光的祖母绿菱形","神话宝箱","抛光的紫水晶菱形")
+        reader=Mock()
+        reader._ocr.return_value=[(f"获得[{name}]",.98) for name in names]
+        audit={}
+        items=log.read_batch([first,latest,latest],reader,audit)
+        self.assertEqual([(item["name"],item["count"]) for item in items],[(name,1) for name in names])
+        self.assertEqual(audit["appended_rows"],3)
+        self.assertTrue(audit["complete"])
+        reader._ocr.assert_called_once()
+        self.assertEqual(len(reader._ocr.call_args.args[0]),3)
+
+    def test_row_match_rejects_even_a_faint_change_to_a_stack_digit(self):
+        two=log._rows(self._native_crop(["x2"]))[0]
+        three=log._rows(self._native_crop(["x3"]))[0]
+        faint_three=cv2.addWeighted(two,.77,three,.23,0)
+        delta=cv2.absdiff(two,faint_three).max(axis=2)
+        self.assertGreater(delta.max(),20)
+        self.assertLessEqual(delta.max(),28)
+        self.assertLess(delta.mean(),2)
+        self.assertFalse(log._same(two,faint_three))
 
     def test_real_game_capture(self):
         folder=Path(__file__).resolve().parents[1]/"runtime/probe"

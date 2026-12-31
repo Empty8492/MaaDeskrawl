@@ -41,8 +41,9 @@ def _rows(frame):
     panel=runreader._log_panel(frame)
     if panel is not None:
         return runreader._log_rows(panel)
-    # A cropped observation or translated panel retains the native title scale.
-    if frame.shape[0]<233 or frame.shape[1]<304:
+    # Only a larger observation can contain an offset panel. Native crops
+    # must pass the two-rail and anchored-title checks above.
+    if frame.shape[:2]==(233,304) or frame.shape[0]<233 or frame.shape[1]<304:
         return None
     score, center=vision.locate(frame,"logtitle")
     if score<.92 or center is None:
@@ -64,7 +65,20 @@ def visible(frame):
 
 
 def _same(a,b):
-    return a.shape==b.shape and bool(np.max(cv2.absdiff(a,b))<=3)
+    if a.shape!=b.shape:
+        return False
+    delta=cv2.absdiff(a,b).max(axis=2)
+    peak=delta.max()
+    if peak<=3:
+        return True
+    if peak>28 or delta.mean()>2:
+        return False
+    # Scrolling can change antialiasing, with an isolated larger difference.
+    # Keep clusters on the text foreground distinct, including stack digits.
+    ink_a,ink_b=(np.abs(row.astype(np.int16)-runreader._ROW_BACKGROUND).max(axis=2)>=50 for row in (a,b))
+    changed=((delta>20)&(ink_a|ink_b)).astype(np.uint8)
+    local=cv2.boxFilter(changed,cv2.CV_16U,(5,5),normalize=False,borderType=cv2.BORDER_CONSTANT)
+    return bool(local.max()<=1)
 
 
 def _overlap(old,new):
@@ -89,10 +103,26 @@ def _new_rows(old,new):
     return list(new[forward:])
 
 
+def _item_line(row):
+    line=logitems._item_line(row)
+    if line is not None or row.shape!=(18,297,3):
+        return line
+    # This layout has a short coloured row between dark separators. Check
+    # its unobstructed right edge and left prefix before masking the borders.
+    delta=row.astype(np.int16)-runreader._ROW_BACKGROUND
+    background=np.abs(delta).max(axis=2)<=15
+    if not runreader._short_row_layout(delta,background):
+        return None
+    clean=np.empty_like(row)
+    clean[:]=runreader._ROW_BACKGROUND
+    clean[1:16]=row[1:16]
+    return logitems._item_line(clean)
+
+
 def _read_appended(rows, reader, result, audit, index):
     lines=[]
     for ordinal,row in enumerate(rows):
-        line=logitems._item_line(row)
+        line=_item_line(row)
         if line is None:
             audit["unread_rows"]+=1
         else:

@@ -58,7 +58,24 @@ def hud(im):
     seen = cv2.inRange(patch, *rng) > 0
     # Restrict to the three glyphs, avoiding the animated gauge to the right.
     a, b = target[4:18, 5:36], seen[4:18, 5:36]
-    return bool((a & b).sum() / max(1, (a | b).sum()) > 0.81)
+    if (a & b).sum() / max(1, (a | b).sum()) > 0.81:
+        return True
+    # Fractional HUD scaling changes which antialiased pixels cross the
+    # purple mask. Keep the same location and require both digits separately.
+    if not 55 <= b.sum() <= 95:
+        return False
+
+    def ink(tile):
+        blue, green, _ = cv2.split(tile.astype(np.float32))
+        return cv2.GaussianBlur(np.maximum(0, blue - green), (5, 5), 1.1)
+
+    ref, image = template("hud50"), patch
+    if cv2.matchTemplate(image[4:16, 6:36], ref[4:16, 6:36], cv2.TM_CCOEFF_NORMED)[0, 0] < .83:
+        return False
+    ref, image = ink(ref), ink(image)
+    return all(cv2.matchTemplate(image[4:16, x:end], ref[4:16, x:end],
+                                 cv2.TM_CCOEFF_NORMED)[0, 0] >= minimum
+               for x, end, minimum in ((6, 16, .86), (17, 24, .94), (25, 35, .94)))
 
 
 def win(im):

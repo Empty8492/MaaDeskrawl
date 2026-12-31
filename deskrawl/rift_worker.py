@@ -632,6 +632,19 @@ class DeskWorker:
         self._save()
         if prior and balance < prior["balance"] and prior["clears"]:
             net_decrease = prior["balance"] - balance
+            if net_decrease == 3 * (prior["clears"] + 1) and self.farm.session.get("stage")=="farm":
+                from .rift_receipt import missed_clear
+                runs = self.db.recent_runs(prior["clears"] + 1)
+                gap = missed_clear(runs,prior["clears"],net_decrease)
+                if (gap and runs[0][1] >= self.farm.session["start"]
+                        and runs[-1][0] == "rift-" + self.route.get("win_key","")
+                        and all((self.folder/(k+".png")).is_file() for k in gap["evidence_keys"])):
+                    proof=dict(map=rv.RIFT,mode="rift50",tier=50,result="通关",wave=10,
+                               duration=None,duration_source="按累计通关、总耗时及头骨余额补录",**gap)
+                    if self.db.event("run",proof,gap["evidence_keys"][1]+"-gap"):
+                        prior["clears"]+=1
+                        self.emit("通关",f"神话裂隙 50 层 · 补录累计第 {gap['cumulative']} 次",
+                                  mode="rift50",recovered=True,**gap)
             self.emit(
                 "头骨余额",
                 f"炼狱头骨净减 {net_decrease} 个，期间核实通关 {prior['clears']} 次",

@@ -247,6 +247,14 @@ class Ledger:
                 WHERE kind='run' AND event_key=?""",
                 (duration,source,key))
 
+    def recent_runs(self, limit):
+        rows = self._db.execute(
+            "SELECT event_key,created_at,data FROM events WHERE kind='run' ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [(key, datetime.fromisoformat(stamp).timestamp(), json.loads(data))
+                for key, stamp, data in reversed(rows)]
+
     def trips(self) -> int:
         return self._db.execute("SELECT COUNT(*) FROM trips").fetchone()[0]
 

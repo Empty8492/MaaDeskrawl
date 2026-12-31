@@ -78,7 +78,7 @@ class Stream:
     def __init__(self,game):
         self.game=game
         self.motion=Motion()
-        self.reader=TBHLog() if game=='TaskBarHero' else LootReader()
+        self.reader=TBHLog(observe_clipped_clears=True) if game=='TaskBarHero' else LootReader()
         self.state=dict(phase='等待画面',level=None,bag=None,loot=None,frames=0,
                         clears=0,obtained=0,visible_sales=0,sale_gold=0)
         self.first=True

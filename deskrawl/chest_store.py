@@ -4,15 +4,17 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
-from . import itemcheck, stash, town, vision as vis
+from . import itemcheck, protected_bag, stash, town, vision as vis
 from .chest_withdraw import same_art
 from .device import Blocked,save
 from .farm import pause
 from .rift_receipt import saved
 
 
-def protected(frame):
-    """Four visibly locked equipment slots and the bound automatic potion."""
+def protected(frame, prefix=5):
+    """Verify the original protected layout again on every bank frame."""
+    if prefix==1:
+        return protected_bag.first_potion(frame)
     if not vis.near(frame,"safeitems",477,745,5,.92):
         return False
     for index in range(4):
@@ -22,8 +24,8 @@ def protected(frame):
     return vis.near(frame,"starter-potion",671,747,4,.85)
 
 
-def button(frame):
-    if not town.storage(frame) or not protected(frame):
+def button(frame, prefix=5):
+    if not town.storage(frame) or not protected(frame,prefix):
         return None
     take, left=vis.locate(frame,"take",(978,1012,1080,1059))
     store, right=vis.locate(frame,"store",(1074,1012,1176,1059))
@@ -38,15 +40,14 @@ def _grid(frame):
 
 
 def locked(frame, slot):
-    x,y=itemcheck.point(slot)
-    return any(vis.near(frame,f"locked{k}",x+9,y-22,3,.80) for k in range(4))
+    return protected_bag.locked(frame,slot)
 
 
-def protected_only(frame, expected):
+def protected_only(frame, expected, prefix=5):
     """A lock can occur anywhere, not just in the four starter slots."""
     bag=_grid(frame)
-    return (protected(frame) and bag.count==expected and bag.occupied[:5]==list(range(5))
-            and all(locked(frame,i) for i in bag.occupied[5:]))
+    return (protected(frame,prefix) and bag.count==expected and bag.occupied[:prefix]==list(range(prefix))
+            and all(locked(frame,i) for i in bag.occupied[prefix:]))
 
 
 def _stack_quantity(tile,reader):
@@ -169,6 +170,7 @@ def settle(f,ctx,*,from_evidence=False):
         raise Blocked("找不到本批全部存入记录")
     label=intent["label"]
     before=saved(f,label+"-before")
+    prefix=protected_bag.receipt_prefix(intent)
     if from_evidence:
         after=saved(f,label+"-after")
         info=town.read_storage(after,f.reader)
@@ -177,20 +179,22 @@ def settle(f,ctx,*,from_evidence=False):
     else:
         after,info=f.stash.stable_bank()
         if (info["page"]!=intent["page"] and str(info["page"]) in intent["pages"]
-                and protected(after) and info["bag"]<intent["before_count"]):
+                and protected(after,prefix) and info["bag"]<intent["before_count"]):
             # A foreground handoff may have interrupted the cross-page scan.
             f.stash.change_page(intent["page"])
             after,info=f.stash.stable_bank()
     bag0,bag1=_grid(before),_grid(after)
-    if (not protected(before) or not protected(after) or bag0.count!=intent["before_count"]
+    if (not protected(before,prefix) or not protected(after,prefix) or bag0.count!=intent["before_count"]
             or info["page"]!=intent["page"] or not bag1.count or bag1.count>=bag0.count
             or info["bag"]!=bag1.count
             or not set(bag1.occupied).issubset(bag0.occupied)
             or not itemcheck.previous_intact(before,after,bag1.cells,bag1.cells,None)):
         raise Blocked("全部存入后未核实空格和保护物品，不再点击")
     removed=sorted(set(bag0.occupied)-set(bag1.occupied))
-    if min(removed)<5 or any(locked(before,i) for i in removed):
+    if min(removed)<prefix or any(locked(before,i) for i in removed):
         raise Blocked("随身保护格发生变化，保留现场")
+    if any(locked(before,i)!=locked(after,i) for i in bag1.occupied if i>=prefix):
+        raise Blocked("剩余背包物品的锁定状态发生变化，保留现场")
     if not from_evidence:
         f.evidence_frame(label+"-after",after)
     pages=intent["pages"]
@@ -241,22 +245,24 @@ def run(f,ctx):
             or any(s.get(k) for k in ("pending_item","pending_deposit","navigation_intent","pickup_intent"))):
         raise Blocked("尚有未完成的交易，未全部存入")
     frame,info=f.stash.stable_bank()
-    pos=button(frame)
+    prefix=protected_bag.prefix(s)
+    pos=button(frame,prefix)
     grid=_grid(frame)
     page=str(info["page"])
-    if (not pos or grid.count!=f.last_count or grid.count<=5 or grid.occupied[:5]!=list(range(5))
+    if (not pos or grid.count!=f.last_count or grid.count<=prefix or grid.occupied[:prefix]!=list(range(prefix))
             or info["occupied"]!=s["stash_pages"].get(page) or info["occupied"]>=50):
         raise Blocked("未确认全部存入方向、可用仓页或背包保护格")
     label="boxes-store-"+uuid4().hex
     f.evidence_frame(label+"-before",frame)
     def unchanged(current):
         other=town.read_storage(current,f.reader)
-        return (button(current)==pos and other==info and _grid(current).cells==grid.cells
+        return (button(current,prefix)==pos and other==info and _grid(current).cells==grid.cells
                 and itemcheck.previous_intact(frame,current,grid.cells,grid.cells,None)
+                and all(locked(frame,i)==locked(current,i) for i in grid.occupied[prefix:])
                 and stash._same_page(frame,current))
     def commit():
         ctx["intent"]=dict(kind="store_all",label=label,page=info["page"],
-                           pages=dict(s["stash_pages"]),before_count=grid.count)
+                           pages=dict(s["stash_pages"]),before_count=grid.count,protected_prefix=prefix)
         f.persist()
     f.dev.click(pos,unchanged,commit)
     pause(1.05)

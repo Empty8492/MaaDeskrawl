@@ -227,10 +227,16 @@ class Device:
         self.check()
         if not self.ctrl.post_key_down(code).wait().succeeded:
             raise Blocked("按键失败")
+        pressed_at = time.time()
         try:
             self.sent()
             time.sleep(.11)
             self.check()
+        except Blocked as exc:
+            # A user can take over between key-down and key-up. The worker
+            # still needs the delivery time to reconcile instead of replaying.
+            exc.key_down_at = pressed_at
+            raise
         finally:
             self.ctrl.post_key_up(code).wait()
             self.sent()

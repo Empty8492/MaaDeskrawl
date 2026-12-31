@@ -7,7 +7,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
-from . import bulk_sale, itemcheck, merchant, stash, vision
+from . import bulk_sale, itemcheck, merchant, protected_bag, stash, vision
 from .chest_withdraw import same_art
 from .device import Blocked
 from .farm import pause
@@ -94,7 +94,9 @@ def _aligned(frame, name, x, y, minimum):
     return cv2.minMaxLoc(cv2.matchTemplate(smooth(zone),smooth(ref),cv2.TM_CCOEFF_NORMED))[1]>=minimum
 
 
-def _protected(frame):
+def _protected(frame, prefix=5):
+    if prefix==1:
+        return protected_bag.first_potion(frame,right=True)
     return bulk_sale.protected_loadout(frame) or (
         _aligned(frame,"safeitems",1212,708,.92) and _aligned(frame,"starter-potion",1406,709,.94)
         and all(_aligned(frame,f"locked{i}",itemcheck.point(i)[0]+744,itemcheck.point(i)[1]-60,.90)
@@ -137,6 +139,9 @@ def _sources(f, ctx, before, slots):
                 same_art(stash._tile(source,itemcheck.point(i)),stash._tile(before,itemcheck.point(i)))
                 for i in new.occupied)):
             return False
+        if protected_bag.prefix(f.session)==1 and any(
+                protected_bag.locked(source,i)!=protected_bag.locked(before,i) for i in old.occupied):
+            return False
     for i in slots:
         key=f.session.get("new_slots",{}).get(str(i))
         if not key:
@@ -159,10 +164,10 @@ def _sources(f, ctx, before, slots):
     return True
 
 
-def _slots(values):
+def _slots(values,prefix=5):
     if not isinstance(values,(list,tuple,set,frozenset)):
         raise Blocked("等待本批普通传奇原格清单")
-    if not values or not all(type(i) is int and 5<=i<60 for i in values) or len(set(values)) != len(values):
+    if not values or not all(type(i) is int and prefix<=i<60 for i in values) or len(set(values)) != len(values):
         raise Blocked("待分解背包格清单为空、重复或包含保护格")
     return sorted(values)
 
@@ -179,28 +184,32 @@ def run(f,ctx,expected_slots):
     """Dispatch a single native batch after the caller classified the full bag."""
     if not _context(f,ctx) or ctx.get("intent"):
         raise Blocked("还有开箱、交易或分解待核")
-    slots=_slots(expected_slots)
+    prefix=protected_bag.prefix(f.session)
+    slots=_slots(expected_slots,prefix)
     first=f.frame()
     button=point(first,f.reader)
-    if button is None or not _protected(first):
+    if button is None or not _protected(first,prefix):
         raise Blocked("分解按钮或已锁定装备与自动药品待核")
     before,grid=_counter(first,f.reader)
-    if (f.last_count!=grid.count or not all(grid.cells[i]==1 for i in [0,1,2,3,4,*slots])
+    if (f.last_count!=grid.count or not all(grid.cells[i]==1 for i in [*range(prefix),*slots])
+            or (prefix==1 and any(protected_bag.locked(before,i) for i in slots))
             or not _sources(f,ctx,before,slots)):
         raise Blocked("分解前背包与已核实的普通传奇原格不符")
     label="legend-salvage-"+uuid4().hex
 
     def same(raw):
-        if point(raw,f.reader)!=button or not _protected(raw):
+        if point(raw,f.reader)!=button or not _protected(raw,prefix):
             return False
         live,new=_counter(raw,f.reader)
+        if prefix==1 and any(protected_bag.locked(live,i) for i in slots):
+            return False
         return new.cells==grid.cells and _unchanged(before,live,grid.cells)
 
     def remember():
         if not _context(f,ctx) or ctx.get("intent") or not stash._present(f,button):
             raise Blocked("分解前指针或操作状态变化")
         f.evidence_frame(label+"-before",first)
-        ctx["intent"]=dict(kind="salvage",label=label,slots=slots,before_count=grid.count)
+        ctx["intent"]=dict(kind="salvage",label=label,slots=slots,before_count=grid.count,protected_prefix=prefix)
         f.persist()
 
     f.dev.click(button,same,remember)
@@ -255,18 +264,23 @@ def settle(f,ctx):
     if (not _context(f,ctx) or intent.get("kind")!="salvage" or not isinstance(label,str)
             or not re.fullmatch(r"legend-salvage-[0-9a-f]{32}",label)):
         raise Blocked("等待可核实的分解操作记录")
-    slots=_slots(intent.get("slots"))
+    prefix=protected_bag.receipt_prefix(intent)
+    slots=_slots(intent.get("slots"),prefix)
     original=_read_file(f,label,"-before")
     before,grid=_counter(original,f.reader)
-    if point(original,f.reader) is None or grid.count!=intent.get("before_count"):
+    if (point(original,f.reader) is None or grid.count!=intent.get("before_count")
+            or (prefix==1 and (not _protected(original,prefix) or any(protected_bag.locked(before,i) for i in slots)))):
         raise Blocked("分解前面板或容量待核")
     previous=None
     for _ in range(3):
         raw=f.frame()
-        if point(raw,f.reader) is None or not _protected(raw):
+        if point(raw,f.reader) is None or not _protected(raw,prefix):
             f.evidence_frame(label+"-unsettled",raw)
             raise Blocked("等待分解结果面板或确认提示，保留原回执")
         after,latest=_counter(raw,f.reader)
+        if prefix==1 and any(protected_bag.locked(before,i)!=protected_bag.locked(after,i)
+                             for i in grid.occupied if i not in slots):
+            raise Blocked("分解后剩余物品的锁定状态变化，保留回执")
         changes=_changes(before,after,slots,f.reader)
         if changes is None:
             pause(.30)

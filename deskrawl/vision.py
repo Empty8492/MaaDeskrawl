@@ -49,7 +49,19 @@ def combat_log(frame):
     return near(frame,'logtitle',252,430,4,.90) and near(frame,'combat',254,660,5,.86)
 
 def repeat(frame):
-    return combat_log(frame) and near(frame,'repeat',201,896,5,.88)
+    if not combat_log(frame):
+        return False
+    if near(frame,'repeat',201,896,5,.88):
+        return True
+    # The dropdown border alone looks identical for every repeat mode.
+    # At fractional menu scales verify its text and arrow independently.
+    ref=template('repeat')
+    crop=frame[896:918,201:320]
+    if crop.shape!=ref.shape:
+        return False
+    a,b=(cv2.GaussianBlur(t,(5,5),.9) for t in (ref,crop))
+    return all(cv2.matchTemplate(a[3:19,l:r],b[3:19,l:r],cv2.TM_CCOEFF_NORMED)[0,0]>=minimum
+               for l,r,minimum in ((4,51,.95),(94,111,.93)))
 
 def counter(frame,reader):
     region=cv2.cvtColor(frame[1035:1055,901:945],cv2.COLOR_BGR2GRAY)

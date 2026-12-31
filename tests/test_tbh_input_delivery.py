@@ -7,6 +7,20 @@ from deskrawl import device, tbh_worker
 
 
 class WheelTests(unittest.TestCase):
+    def test_interruption_preserves_only_a_confirmed_key_down(self):
+        dev=Mock()
+        dev.check.side_effect=[None,device.Blocked('takeover')]
+        with patch.object(device.time,'sleep'),patch.object(device.time,'time',return_value=123.4):
+            with self.assertRaises(device.Blocked) as raised:
+                device.Device.key(dev,'SPACE')
+        self.assertEqual(raised.exception.key_down_at,123.4)
+        dev.ctrl.post_key_up.assert_called_once_with(32)
+        dev.check.side_effect=device.Blocked('before delivery')
+        with self.assertRaises(device.Blocked) as blocked:
+            device.Device.key(dev,'SPACE')
+        self.assertFalse(hasattr(blocked.exception,'key_down_at'))
+        dev.ctrl.post_key_down.assert_called_once_with(32)
+
     def test_single_wheel_event_at_existing_cursor(self):
         with patch.object(device.USER, 'SendInput', return_value=1) as send:
             self.assertTrue(device._wheel_at_cursor(-4))

@@ -16,7 +16,8 @@ from .lootreader import LootReader
 _SOURCE = re.compile(r"^\[(系统|战斗)\](.+)$")
 _RECORD = re.compile(r"^\[((?:[01]\d|2[0-3]):[0-5]\d)\]\s*(.+)$")
 _CLEAR = re.compile(r"通关了\s*(.+?)\s*\(\s*(\d{1,4})\s*秒\s*\)")
-_CLIPPED_CLEAR = re.compile(r"(?:\[战斗\]\s*)?通关了\s*([^()]+?)\s*\(\s*\d{1,4}\s*(?:秒\s*)?")
+_CLIPPED_CLEAR = re.compile(r"(?:\[战斗\]\s*)?通关了\s*([^()]+?)\s*\(\s*(\d{1,4})\s*(?:秒\s*)?")
+_PLAGUE20 = "折磨瘟疫之地 20"
 _HANS = re.compile(r"[\u3400-\u9fff]")
 _HAN_SPACING = re.compile(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])")
 _LEVEL_SPACING = re.compile(r"(?<=[\u3400-\u9fff])\s*(?=[0-9]+$)")
@@ -97,6 +98,10 @@ def _read_event(text: str, score: float, source: str) -> dict | None:
         name = body.removeprefix("获得了").strip()
         if score < 0.90 or len(_HANS.findall(name)) < 2 or _NOISY_NAME.search(name):
             return None
+        # A clipped closing parenthesis on an old monster name can read
+        # as "]" when it scrolls. Keep the monster and the channel intact.
+        if source == "战斗" and re.fullmatch(r"(普通|关卡)宝箱\s*\([\u3400-\u9fff]+\]", name):
+            name = name[:-1] + ")"
         name = re.sub(r"\s*\(\s*([^()]+?)\s*\)", r"（\1）", name)
         return {"kind": "获得", "detail": name, "loot": name}
     # A broken clear message cannot establish a clear or update the route.
@@ -128,23 +133,29 @@ def _read_records_event(text: str, score: float, row: np.ndarray, *, require_cha
     return {**event, "channel": channel, "records_time": clock}
 
 
-def _clipped_records_clear(text: str, score: float, row: np.ndarray) -> dict | None:
-    if score < .94 or row.shape[1] != _RECORDS_LINE_WIDTH:
+def _clipped_records_clear(text: str, score: float, row: np.ndarray, *, for_observer=False) -> dict | None:
+    width = row.shape[1]
+    if score < .94 or width not in (_RECORDS_LINE_WIDTH - 1, _RECORDS_LINE_WIDTH):
         return None
     match = _RECORD.fullmatch(unicodedata.normalize("NFKC", text).strip())
     clipped = _CLIPPED_CLEAR.fullmatch(match[2]) if match else None
     if clipped is None:
         return None
-    # A partial duration with ink touching the crop edge is a readable
-    # neighboring row, but cannot establish a clear or update the route.
+    # The trimmer keeps two columns after the final stroke. The last
+    # antialiased pixel may fade below 31 as the same row scrolls up.
     edge = cv2.cvtColor(row[:, -3:], cv2.COLOR_BGR2GRAY) >= 31
-    if not edge[:, -1].any() or np.count_nonzero(edge) < 3:
+    if np.count_nonzero(edge) < 3 or (width == _RECORDS_LINE_WIDTH and not edge[:, -2:].any()):
         return None
     level = _LEVEL_SPACING.sub(" ", _HAN_SPACING.sub("", clipped[1]))
     if not _HANS.search(level) or _NOISY_NAME.search(level):
         return None
-    return {"kind": "通关", "detail": level, "level": level, "channel": "战斗",
-            "records_time": match[1], "anchor_only": True}
+    event = {"kind": "通关", "detail": level, "level": level, "channel": "战斗",
+             "records_time": match[1], "anchor_only": True}
+    if (for_observer and level == _PLAGUE20 and match[1].isascii()
+            and match[2].startswith("[战斗]") and re.fullmatch(r"[1-9][0-9]{1,2}", clipped[2])):
+        event["observer_clear"] = score >= .97
+        event["observer_digits"] = clipped[2]
+    return event
 
 
 def _records_quality(row: np.ndarray) -> str:
@@ -187,6 +198,17 @@ def _records_rows(panel: np.ndarray) -> list[np.ndarray] | None:
     if len(rows) == _RECORDS_ROWS and not thumb.size:
         return None
     return rows
+
+
+def _transparent_line(row):
+    """The borderless log can show eight more pixels of a coloured name."""
+    end = _RECORDS_LINE_WIDTH
+    if row.shape[1] > end:
+        ink = row[:, end-3:end+8]
+        colour = (np.ptp(ink, axis=2) >= 50) & (ink.max(axis=2) >= 85)
+        if colour[:, :3].sum() >= 3 and colour[:, 3:].sum() >= 3:
+            end += 8
+    return _trim_records_line(row[:, :end])
 
 
 def _transparent_records(frame: np.ndarray | None) -> tuple[list[np.ndarray], tuple[int, int, int, int]] | None:
@@ -237,11 +259,12 @@ def _transparent_records(frame: np.ndarray | None) -> tuple[list[np.ndarray], tu
     right = min(width, left + _RECORDS_LINE_WIDTH)
     rows = []
     for y in lines:
-        line = _trim_records_line(area[y - 4:y + 17, left:right])
+        line = _transparent_line(area[y - 4:y + 17, left:right + 8])
         if line is not None:
             rows.append(line)
     if not rows:
         return None
+    right = max(right, left + max(row.shape[1] for row in rows))
     return rows, (left, top + lines[0] - 4, right, top + lines[-1] + 17)
 
 
@@ -413,7 +436,7 @@ def visible_chests(frame: np.ndarray) -> tuple[str, ...]:
 class TBHLog:
     """Expose newly visible events in chronological order, including the initial rows."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, observe_clipped_clears=False) -> None:
         self._reader = LootReader()
         self._records_ocr: OrderedDict[tuple, tuple[str, float]] = OrderedDict()
         self._visible: list[tuple] | None = []
@@ -421,6 +444,11 @@ class TBHLog:
         self._last_coherent = None
         self._last_at = None
         self._last_records = None
+        self._observe_clipped_clears = observe_clipped_clears
+        self._observer_latest_minute: int | None = None
+        self._observer_latest_plague_clear: int | None = None
+        self._observer_counted_clips: set[int] = set()
+        self._observer_pending_clips: dict[int, tuple[str, int]] = {}
 
     def _decoded(self,frame):
         rows = _log_rows(frame)
@@ -475,7 +503,8 @@ class TBHLog:
         for row, (text, score) in zip(rows, self._read_record_text(rows)):
             event = _read_records_event(text, score, row)
             if event is None:
-                event = _clipped_records_clear(text, score, row)
+                event = _clipped_records_clear(text, score, row,
+                                               for_observer=bounds is None and self._observe_clipped_clears)
             if event is not None:
                 readable += 1
                 if include_anchors or not event.get("anchor_only"):
@@ -543,6 +572,69 @@ class TBHLog:
             return events[anchors[0]:]
         return []
 
+    def _observer_record_minute(self, clock: str) -> int:
+        hours, minutes = map(int, clock.split(":"))
+        minute = hours * 60 + minutes
+        latest = self._observer_latest_minute
+        if latest is not None:
+            # Resolve clock-only rows relative to the latest record, including
+            # midnight. Reappearing older rows must not advance the clock.
+            minutes_per_day = 24 * 60
+            half_day = minutes_per_day // 2
+            minute = latest + (minute - latest + half_day) % minutes_per_day - half_day
+            if minute > latest:
+                self._observer_counted_clips = {seen for seen in self._observer_counted_clips
+                                                if seen >= minute - half_day}
+                self._observer_pending_clips = {seen: proof for seen, proof in self._observer_pending_clips.items()
+                                                if seen >= minute - 30}
+        if latest is None or minute > latest:
+            self._observer_latest_minute = minute
+        return minute
+
+    def _record_updates(self, events: list[dict], added: list[dict], *, confirm_clips=False) -> list[dict]:
+        if not self._observe_clipped_clears:
+            return [event for event in added if not event.get("anchor_only")]
+        new_rows = {id(event) for event in added}
+        updates = []
+        for index, event in enumerate(events):
+            minute = self._observer_record_minute(event["records_time"])
+            is_new_row = id(event) in new_rows
+            if event.get("level") != _PLAGUE20:
+                if is_new_row and not event.get("anchor_only"):
+                    updates.append(event)
+                continue
+            clipped = event.get("anchor_only")
+            last_clear = self._observer_latest_plague_clear
+            advances = last_clear is None or minute > last_clear
+            if clipped:
+                digits = event.get("observer_digits")
+                if not digits or minute in self._observer_counted_clips:
+                    continue
+                # A weak reading on the newly exposed bottom row is not a
+                # clear. Require the same clock, level and digit prefix again
+                # after the text has moved up in a contiguous log viewport.
+                pending = self._observer_pending_clips.get(minute)
+                if pending and confirm_clips and index < pending[1] and digits == pending[0]:
+                    self._observer_pending_clips.pop(minute)
+                    self._observer_counted_clips.add(minute)
+                    self._observer_latest_plague_clear = max(minute, last_clear or minute)
+                    updates.append(event)
+                    continue
+                if not event.get("observer_clear"):
+                    if is_new_row and confirm_clips and advances and minute == self._observer_latest_minute:
+                        self._observer_pending_clips.setdefault(minute, (digits, index))
+                    continue
+            else:
+                self._observer_pending_clips.pop(minute, None)
+            if advances:
+                self._observer_latest_plague_clear = minute
+            if is_new_row and clipped and confirm_clips and advances and minute == self._observer_latest_minute:
+                self._observer_counted_clips.add(minute)
+                updates.append(event)
+            elif is_new_row and not clipped and minute not in self._observer_counted_clips:
+                updates.append(event)
+        return updates
+
     def update(self, frame: np.ndarray) -> list[dict]:
         events, complete, records = self.harvest_view(frame)
         if complete is None:
@@ -558,14 +650,14 @@ class TBHLog:
             current = _records_keys(events)
             if switched or previous is None:
                 self._visible = current
-                return []
+                return self._record_updates(events, [])
             if _is_subsequence(current, previous):
                 return []
             added = _new_suffix(current, previous, events)
             if len(current) == 1 and len(previous) > 1 and not added:
                 return []
             self._visible = current
-            return [event for event in added if not event.get("anchor_only")]
+            return self._record_updates(events, added, confirm_clips=bool(previous) and len(current) - len(added) >= 2)
         current = [(event["kind"], event["detail"]) for event in events]
         if switched:
             self._visible = current if current else None

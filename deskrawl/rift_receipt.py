@@ -9,6 +9,39 @@ from . import vision
 from .device import Blocked
 
 
+def missed_clear(runs, observed, decrease):
+    """One missing settlement needs both adjacent totals and independent skull evidence."""
+    if observed < 2 or len(runs) != observed + 1 or decrease != 3 * (observed + 1):
+        return None
+    gap = None
+    for i, (key, stamp, row) in enumerate(runs):
+        if (not isinstance(key, str) or not re.fullmatch(r"rift-[0-9a-f]{32}", key)
+                or row.get("mode") != "rift50" or row.get("tier") != 50
+                or row.get("result") != "通关" or type(row.get("cumulative")) is not int
+                or row["cumulative"] < 1):
+            return None
+        if i == 0:
+            continue
+        prev_key, previous_time, previous = runs[i-1]
+        step = row["cumulative"] - previous["cumulative"]
+        elapsed = stamp - previous_time
+        if not 0 < elapsed <= 905 * step:
+            return None
+        if step == 1:
+            continue
+        # Require the following settlement as well. A single misread count
+        # at the end of a sequence is insufficient to establish a gap.
+        if step != 2 or gap is not None or i == len(runs)-1:
+            return None
+        a, b = previous.get("total_seconds"), row.get("total_seconds")
+        if (type(a) is not int or type(b) is not int or not 0 < a < b
+                or not 0 < b-a <= 1800 or abs(elapsed - (b-a)) > 8):
+            return None
+        gap = dict(cumulative=previous["cumulative"]+1, evidence_keys=[prev_key, key],
+                   interval_seconds=b-a, skull_decrease=decrease)
+    return gap
+
+
 def saved(app, name):
     if not re.fullmatch(r"[0-9a-zA-Z.-]+", name):
         raise Blocked("操作凭证文件名待核")

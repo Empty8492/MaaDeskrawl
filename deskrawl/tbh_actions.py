@@ -207,10 +207,23 @@ def recover(w,pending,frame):
         return False
     if op=='进场':
         if pending.get('target')=='plague20':
-            from .tbh_route import flagged
+            from .tbh_route import flagged, native_plague
             label=V.locate(frame,'plague-level-label')
-            if label and V.locate(frame,'torment-selected') and V.locate(frame,'plague20-selected') and flagged(frame,label):
-                w.set_actual('plague20','折磨瘟疫之地 20')
+            if label and V.locate(frame,'torment-selected') and V.locate(frame,'plague20-selected'):
+                if flagged(frame,label):
+                    w.set_actual('plague20','折磨瘟疫之地 20')
+                    # The entry and the next target are independent: the last
+                    # unit of pollution may have been consumed on arrival.
+                    w.receipt('进场回执','传送门已确认折磨瘟疫之地 20',frame,mode='plague20')
+                    return False
+                if w.s.get('target')=='torment39' and w.s.get('route_needed'):
+                    meter=native_plague(w,frame)
+                    node=(label[0]-3,label[1]-36)
+                    if meter and meter[0]==0 and V.near(frame,'plague-inactive',node,5,.90):
+                        w.receipt('进场回执','污染度为零且瘟疫入口未激活，转折磨 3-9',frame,
+                                  transition=dict(actual=None,route_needed=True),mode=None)
+                        w.state['mode']=None
+                        return False
         if w.s.get('actual')==pending.get('target') and not w.s.get('route_needed'):
             w.receipt('进场回执','新战斗已确认',frame,mode=pending['target'])
             return False

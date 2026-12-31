@@ -39,6 +39,7 @@ class TBHWorker:
         self.last_loot_frame=0.
         self.last_log=0.
         self.last_meter=0.
+        self.reveal_after_route=False
         self.s['route_needed']=True
         self.first_log=True
         self._mirror()
@@ -168,6 +169,8 @@ class TBHWorker:
                 if meter[0]==0 and self.s.get('target')=='plague20':
                     self.fallback('传送门污染度为 0')
                 elif V.locate(frame,'torment-selected') and V.locate(frame,'plague20-selected') and flagged(frame,p):
+                    if self.s.get('route_needed') and self.s.get('target')=='plague20':
+                        self.reveal_after_route=True
                     self.set_actual('plague20','折磨瘟疫之地 20')
             if self.s['stage']=='idle' and not self.s.get('route_needed'):
                 self.phase('瘟疫 20 · 战斗' if self.s.get('actual')=='plague20' else '折磨 3-9 · 战斗',
@@ -219,7 +222,7 @@ class TBHWorker:
     def priority(self):
         if self.s.get('pending') and not self.hold:return 2
         if self.hold or self.s['stage']=='full':return 0
-        return 2 if self.s.get('route_needed') or self.s['stage']!='idle' else 0
+        return 2 if self.s.get('route_needed') or self.s['stage']!='idle' or self.reveal_after_route else 0
 
     def click_tpl(self,name,frame=None,guard=lambda f: True,on_send=None):
         f=self.dev.frame() if frame is None else frame
@@ -330,7 +333,6 @@ class TBHWorker:
         detail=prefix+' · '+summary(rows)
         transition=dict(previous_harvest=post_path,harvest_session=self.harvest_session,review_cards=[])
         # A new whole-bag baseline closes the preceding collection window.
-        # Late pre-Space messages have their own audit trail in the receipt.
         transition['native_log_rows']=[]
         if kind=='开箱':
             transition.update(self.cleanup_transition(after, len(post[0])))
@@ -379,15 +381,14 @@ class TBHWorker:
         self.phase('滚动检查背包','核对完整背包和底部扩容格')
         pre_path,pre=self.scan_items()
         before=self.reveal_log(self.dev.frame())
-        checkpoint=self.capture_loot(before,force=True)
+        before_checkpoint=self.capture_loot(before,force=True)
         self.check_native_loot(pre_path,pre)
         baseline=pre[0]
         cleanup = self.cleanup_transition(baseline.count(True), len(baseline))
         if cleanup['stage'] != 'idle':
             self.persist(**cleanup)
             return False
-        chests=visible_chests(before)
-        if not chests:
+        if not visible_chests(before):
             self.phase('原生战斗','本次未见待开的宝箱')
             return True
         if not V.battle(before):raise Blocked('TBH 战斗窗口已变化')
@@ -395,18 +396,31 @@ class TBHWorker:
         panel=records_panel(before) or transparent_records_panel(before)
         self.phase('核对上方系统日志' if panel else '核对战斗消息','检查宝箱与开箱前的日志')
         latest=self.dev.frame()
-        if (not V.battle(latest) or not visible_chests(latest)
+        latest_chests=visible_chests(latest)
+        if (not V.battle(latest) or not latest_chests
                 or (panel and not (records_panel(latest) or transparent_records_panel(latest)))):
             return False
-        self.intent('开箱',before,chests=list(chests),bag=baseline.count(True),bag_snapshot=pre_path,
-                    log_source='RECORDS' if panel else 'HUD',
+        checkpoint=self.capture_loot(latest,force=True)
+        if self.s.get('native_log_rows'):
+            # A native gain appeared after the bag baseline was closed. Reconcile
+            # it against a new full scan before attributing any delta to Space.
+            self.phase('等待复扫背包','开箱前日志新增原生进包，待核对整包')
+            return False
+        if before_checkpoint is not None and checkpoint is None:
+            self.phase('核对开箱前日志','最新帧未确认系统日志，等待画面恢复')
+            return False
+        self.intent('开箱',latest,chests=list(latest_chests),bag=baseline.count(True),bag_snapshot=pre_path,
+                    log_source='RECORDS' if checkpoint or panel else 'HUD',
                     log_checkpoint=checkpoint,log_before=checkpoint.get('evidence') if checkpoint else None,
-                    log_capture=True,log_rows=[],pre_space_logs=self.s.get('native_log_rows',[]))
-        self.dev.key('SPACE')
-        self.state['pickup_sent_at']=time.time()
-        self.persist(pending={**self.s['pending'],'sent_at':self.state['pickup_sent_at']})
+                    log_capture=True,log_rows=[])
+        try:
+            self.dev.key('SPACE')
+        except Blocked as exc:
+            if pressed_at:=getattr(exc,'key_down_at',None):
+                self._record_space(pressed_at)
+            raise
+        self._record_space(time.time())
         self.phase('已按空格','读取系统日志的新增物品，随后复扫背包')
-        chest_gone=False
         # Keep reading the full burst after the first item and after cards
         # disappear. Multiple equal consecutive compact rows can look identical.
         end=time.monotonic()+4
@@ -414,7 +428,6 @@ class TBHWorker:
             time.sleep(.14)
             im=self.dev.frame()
             self.capture_loot(im,force=True)
-            if not visible_chests(im):chest_gone=True
         post_path,post=self.scan_items()
         after_log=self.reveal_log(self.dev.frame())
         self.capture_loot(after_log,force=True,receipt=True)
@@ -422,12 +435,16 @@ class TBHWorker:
         after=post[0]
         gained=after.count(True)-baseline.count(True)
         from .tbh_harvest import inventory_changes
-        proof=inventory_changes(pre,post,self.log._reader) if gained==0 and not (found or chest_gone) else []
-        if gained<0 or not (found or gained>0 or chest_gone or proof):
+        proof=inventory_changes(pre,post,self.log._reader) if gained==0 and not found else []
+        if gained<0 or not (found or gained>0 or proof):
             return self.hold_at('空格已发出，等待可核实的开箱回执',self.dev.frame())
         self.reconcile_loot(pre,post,pre_path,post_path,logged=found)
         self.phase('开箱完成',self.s['last_receipt']['detail'])
         return True
+
+    def _record_space(self,pressed_at):
+        self.state['pickup_sent_at']=pressed_at
+        self.persist(pending={**self.s['pending'],'sent_at':pressed_at})
 
     def act(self,pickup=False):
         from .tbh_actions import navigate,corrode,deposit,recover
@@ -465,10 +482,18 @@ class TBHWorker:
         if stage=='deposit':
             self.phase('背包整理','核对仓页和存入方向')
             return deposit(self,frame)
+        if self.reveal_after_route and not self.s.get('route_needed'):
+            # Observation can verify the portal before the next navigation
+            # turn. Only the foreground worker may fold the hero overlay.
+            self.reveal_after_route=False
+            if self.s.get('actual')==self.s.get('target') and V.battle(frame):
+                self.capture_loot(self.reveal_log(frame),force=True)
+            return False
         if pickup and self.state.get('chests') and V.battle(frame) and V.hero(frame) is not None:
             return self.pickup()
         if self.s.get('route_needed'):
             navigate(self,frame)
+            self.reveal_after_route=True
             return False
         if pickup:return self.pickup()
         return False

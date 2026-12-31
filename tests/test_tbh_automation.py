@@ -1,7 +1,7 @@
 import tempfile
 from pathlib import Path
 from unittest import TestCase, skipUnless
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 from deskrawl.tbh_vision import PanelText, Word, resource,grid,ASSETS
@@ -32,6 +32,23 @@ class AutomationTests(TestCase):
         self.assertIsNone(resource([word('79/1'),word('腐蚀强度20')]))
         self.assertEqual(resource([word('当前污染度:1,234/9900')]),1234)
 
+    def test_portal_confirmed_between_turns_reveals_log_once(self):
+        w=self.w
+        with patch('deskrawl.tbh_actions.navigate') as navigate, \
+             patch('deskrawl.tbh_cube.result_box',return_value=None), \
+             patch('deskrawl.tbh_worker.V.battle',return_value=True), \
+             patch.object(w,'reveal_log',return_value=self.frame) as reveal, \
+             patch.object(w,'capture_loot') as capture:
+            w.act()
+            navigate.assert_called_once()
+            w.set_actual('plague20','折磨瘟疫之地 20')
+            self.assertEqual(w.priority(),2)
+            w.act()
+            reveal.assert_called_once_with(self.frame)
+            capture.assert_called_once_with(self.frame,force=True)
+            self.assertEqual(w.priority(),0)
+            self.dev.key.assert_not_called()
+
     def test_old_input_is_quarantined(self):
         self.w.intent('进场',self.frame,target='plague20')
         self.w.s['pending']['when']=0
@@ -40,6 +57,36 @@ class AutomationTests(TestCase):
         reopened.act()
         self.assertTrue(reopened.hold)
         self.dev.key.assert_not_called()
+        self.dev.click.assert_not_called()
+
+    def test_pending_plague_does_not_block_proven_fallback_or_resubmit_entry(self):
+        self.w.intent('进场',self.frame,target='plague20')
+        self.w.fallback('污染度不足')
+        with patch('deskrawl.tbh_actions.V.locate',return_value=(550,600)), \
+             patch('deskrawl.tbh_route.flagged',return_value=False), \
+             patch('deskrawl.tbh_route.native_plague',side_effect=[None,(0,500),(0,500)]), \
+             patch('deskrawl.tbh_actions.V.near',side_effect=[False,True]):
+            for _ in range(2):
+                self.w.act()
+                self.assertEqual(self.w.s['pending']['operation'],'进场')
+            self.w.act()
+        self.assertIsNone(self.w.s['pending'])
+        self.assertEqual(self.w.s['target'],'torment39')
+        self.assertTrue(self.w.s['route_needed'])
+        self.assertGreater(self.w.priority(),0)
+        self.dev.click.assert_not_called()
+        self.dev.key.assert_not_called()
+
+    def test_confirming_prior_plague_entry_preserves_next_route(self):
+        self.w.intent('进场',self.frame,target='plague20')
+        self.w.fallback('污染度不足')
+        with patch('deskrawl.tbh_actions.V.locate',return_value=(550,600)), \
+             patch('deskrawl.tbh_route.flagged',return_value=True):
+            self.w.act()
+        self.assertIsNone(self.w.s['pending'])
+        self.assertEqual(self.w.s['actual'],'plague20')
+        self.assertEqual(self.w.s['target'],'torment39')
+        self.assertTrue(self.w.s['route_needed'])
         self.dev.click.assert_not_called()
 
     def test_fallback_persists_across_restart(self):

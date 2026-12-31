@@ -57,6 +57,32 @@ class StoreRecovery(TestCase):
             self.settle_one()
         self.f.dev.click.assert_not_called()
 
+    def test_surviving_lock_change_keeps_store_intent(self):
+        slot=7
+        x,y=itemcheck.point(slot)
+        badge=vision.template("locked0")
+        height,width=badge.shape[:2]
+        area=np.s_[y-22:y-22+height,x+9:x+9+width]
+        changed_badge=255-badge
+        # Leave the part covered by the existing central icon comparison intact.
+        changed_badge[6:,:7]=badge[6:,:7]
+        intent=self.job["intent"]
+        w=SimpleNamespace(farm=self.f)
+        for before,after in ((badge,changed_badge),(changed_badge,badge)):
+            with self.subTest(was_locked=before is badge):
+                self.before[area]=before
+                self.after[area]=after
+                self.assertEqual(store.locked(self.before,slot),before is badge)
+                self.assertEqual(store.locked(self.after,slot),after is badge)
+                self.assertTrue(np.array_equal(itemcheck.icon(self.before,slot),itemcheck.icon(self.after,slot)))
+                with patch.object(store,"saved",return_value=self.before), \
+                     patch.object(store,"protected",return_value=True):
+                    with self.assertRaisesRegex(Blocked,"锁定状态发生变化"):
+                        chest_job._pending(w)
+        self.assertIs(self.job["intent"],intent)
+        self.f.db.event.assert_not_called()
+        self.f.dev.click.assert_not_called()
+
     def test_six_protected_items_do_not_trigger_another_store(self):
         self.job.pop('intent')
         self.f.last_count=6
@@ -72,6 +98,53 @@ class StoreRecovery(TestCase):
         with patch.object(store,'protected',return_value=True), \
              patch.object(store,'locked',return_value=False):
             self.assertFalse(store.protected_only(self.after,6))
+
+    def test_unregistered_current_page_switches_before_store(self):
+        self.job.pop("intent")
+        self.f.session["stash_pages"]={"2":0}
+        self.f.stash.stable_bank.side_effect=[
+            (self.before,dict(bag=7,page=8,occupied=0)),
+            (self.before,dict(bag=7,page=2,occupied=0)),
+        ]
+        w=SimpleNamespace(farm=self.f)
+        with patch.object(store,"protected_only",return_value=False), \
+             patch.object(store,"run") as run,patch.object(chest_job,"_store_receipt") as receipt:
+            chest_job._enter_bank(w)
+            self.f.stash.change_page.assert_called_once_with(2)
+            run.assert_not_called()
+            chest_job._enter_bank(w)
+            run.assert_called_once_with(self.f,self.job)
+            receipt.assert_called_once_with(w,run.return_value)
+
+    def test_leave_recovers_only_until_escape_has_been_attempted(self):
+        self.job.pop("intent")
+        self.job.update(id="store-job",opened=0,step="leave")
+        self.f.session["stage"]=chest_job.STAGE
+        self.f.frame.return_value=self.after
+        self.f.last_count=6
+        w=Mock(farm=self.f,dev=self.f.dev,target="rift50",state={})
+        self.f.dev.check.side_effect=[Blocked("前台变化"),None]
+        self.f.dev.key.side_effect=Blocked("发送结果待核")
+        with patch.object(chest_job.town,"storage",return_value=True), \
+             patch.object(chest_job.combat_recovery,"clear_town",return_value=False) as clear:
+            # An old persisted "leave" step has no proof that Esc was unsent.
+            with self.assertRaisesRegex(Blocked,"等待关闭仓库"):
+                chest_job.step(w,self.after)
+            self.f.dev.key.assert_not_called()
+            chest_job._leave_bank(w,self.after,"整理结束")
+            self.f.dev.key.assert_not_called()
+            with self.assertRaisesRegex(Blocked,"前台变化"):
+                chest_job.step(w,self.after)
+            self.f.dev.key.assert_not_called()
+            with self.assertRaisesRegex(Blocked,"发送结果待核"):
+                chest_job.step(w,self.after)
+            with self.assertRaisesRegex(Blocked,"等待关闭仓库"):
+                chest_job.step(w,self.after)
+            self.f.dev.key.assert_called_once_with("ESC")
+            clear.return_value=True
+            chest_job.step(w,self.after)
+        self.f.stash.advance.assert_called_once_with("map",returned=True,route_only=False,pans=0,
+                                                    merchant_checked=True,stash_reviewed=True,after=6)
 
     def test_no_double_assignment_of_similar_chests(self):
         # First source matches both, second matches only the first.

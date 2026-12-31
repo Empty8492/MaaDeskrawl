@@ -1,7 +1,7 @@
 import tempfile
 import time
 import unittest
-from itertools import count
+from itertools import chain, count, repeat
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -151,6 +151,35 @@ class Receipts(unittest.TestCase):
         self.assertEqual([(r["name"],r["count"],r["slot"]) for r in rows],
                          [("银锭",1,None),("名称待核",7,None)])
 
+    def test_conflicting_names_on_single_changed_slot_remain_unassigned(self):
+        deltas = [dict(slot=1, count=7, stacked=True)]
+        refs = {("银锭", "稀有", "材料"): [self.a], ("铁锭", "稀有", "材料"): [self.a]}
+        with patch("deskrawl.tbh_log_batch.inventory_changes", return_value=deltas), \
+                patch("deskrawl.tbh_log_batch._references", return_value=refs):
+            rows, _ = reconcile(self.w, self.pre, self.post, "post", [acquisition(event("银锭"))])
+        self.assertEqual([(r["name"], r["count"], r["slot"]) for r in rows],
+                         [("银锭", 1, None), ("名称待核", 6, None)])
+
+    def test_explicit_quantity_conflict_keeps_name_and_stack_delta_pending(self):
+        deltas = [dict(slot=1, count=7, stacked=True)]
+        with patch("deskrawl.tbh_log_batch.inventory_changes", return_value=deltas):
+            for printed in (1, 8):
+                with self.subTest(printed=printed):
+                    item = acquisition(event(f"【稀有】银锭 ×{printed}"))
+                    rows, saved_deltas = reconcile(self.w, self.pre, self.post, "post", [item])
+                    self.assertEqual([(r["name"], r["count"], r["slot"], r["verified"]) for r in rows],
+                                     [("银锭", None, None, False), ("名称待核", 7, 1, False)])
+                    self.assertEqual(saved_deltas, deltas)
+
+    def test_excess_logged_quantity_is_kept_when_the_slot_matches_two_names(self):
+        deltas = [dict(slot=1, count=7, stacked=True)]
+        refs = {("银锭", "稀有", "材料"): [self.a], ("铁锭", "稀有", "材料"): [self.a]}
+        with patch("deskrawl.tbh_log_batch.inventory_changes", return_value=deltas), \
+                patch("deskrawl.tbh_log_batch._references", return_value=refs):
+            rows, _ = reconcile(self.w, self.pre, self.post, "post", [acquisition(event("银锭 ×8"))])
+        self.assertEqual([(r["name"], r["count"], r["slot"]) for r in rows],
+                         [("银锭", None, None), ("名称待核", 7, 1)])
+
     def test_occluded_baseline_uses_only_logged_drops_and_rescans_without_space(self):
         rows=[acquisition(dict(event(name),quality=grade,records_time="20:27")) for name,grade in
               [("次元权杖","稀有"),("次元权杖","稀有"),("次元斧","传奇"),("银锭","稀有")]]
@@ -186,8 +215,8 @@ class Receipts(unittest.TestCase):
         frame=np.zeros((1115,1212,3),np.uint8)
         self.w.dev.frame.return_value=frame
         self.w.scan_items=Mock(side_effect=[("pre",self.pre),("post",self.post)])
-        bursts=iter([[],[event("次元之剑"),event("普通宝箱（食尸鬼）","战斗")]])
-        self.w.loot_log.fresh=lambda *args:next(bursts,[])
+        bursts=iter([[event("次元之剑"),event("普通宝箱（食尸鬼）","战斗")]])
+        self.w.loot_log.fresh=lambda *args:next(bursts,[]) if self.w.dev.key.called else []
         deltas=[dict(slot=1,count=1,stacked=False),dict(slot=2,count=1,stacked=False)]
         with patch("deskrawl.tbh_worker.visible_chests",return_value=("蓝色宝箱",)), \
                 patch("deskrawl.tbh_worker.V.battle",return_value=True), \
@@ -201,6 +230,155 @@ class Receipts(unittest.TestCase):
         self.assertIsNone(self.w.s["pending"])
         self.w.dev.key.assert_called_once_with("SPACE")
         self.w.dev.hover.assert_not_called()
+
+    def test_manual_takeover_after_space_persists_delivery_without_more_input(self):
+        from deskrawl.device import Blocked
+        frame=np.zeros((1115,1212,3),np.uint8)
+        self.w.dev.frame.return_value=frame
+        self.w.scan_items=Mock(return_value=("pre",self.pre))
+        self.w.loot_log.harvest_view=Mock(return_value=([],False,False))
+        interruption=Blocked('接管')
+        interruption.key_down_at=123.4
+        self.w.dev.key.side_effect=interruption
+        with patch("deskrawl.tbh_worker.visible_chests",return_value=("蓝色宝箱",)), \
+             patch("deskrawl.tbh_worker.V.battle",return_value=True):
+            with self.assertRaises(Blocked):
+                self.w.pickup()
+        self.assertEqual(self.w.s['pending']['sent_at'],123.4)
+        self.assertEqual(self.w.state['pickup_sent_at'],123.4)
+        self.assertEqual(self.w.s['pending']['bag_snapshot'],'pre')
+        self.w.dev.key.assert_called_once_with('SPACE')
+        self.w.scan_items.assert_called_once()
+
+    def test_single_covered_frame_without_loot_does_not_complete_opening(self):
+        frame = np.zeros((1115, 1212, 3), np.uint8)
+        covered = frame.copy()
+        self.w.dev.frame.return_value = frame
+        self.w.scan_items = Mock(side_effect=[("pre", self.pre), ("post", self.pre)])
+        self.w.loot_log.harvest_view = Mock(return_value=([], False, False))
+
+        def cover_one_frame(_):
+            self.w.dev.frame.side_effect = chain((covered,), repeat(frame))
+
+        def chests(image):
+            return () if image is covered else ("蓝色宝箱",)
+
+        self.w.dev.key.side_effect = cover_one_frame
+        with patch("deskrawl.tbh_worker.visible_chests", side_effect=chests), \
+                patch("deskrawl.tbh_worker.V.battle", return_value=True), \
+                patch("deskrawl.tbh_worker.time.sleep"), \
+                patch("deskrawl.tbh_worker.time.monotonic", side_effect=count(0, .5)):
+            self.assertFalse(self.w.pickup())
+
+        self.assertTrue(self.w.hold)
+        self.assertEqual(self.w.s["pending"]["operation"], "开箱")
+        self.assertIsNotNone(self.w.s["pending"]["sent_at"])
+        self.assertIsNone(self.w.s.get("last_receipt"))
+        self.w.dev.key.assert_called_once_with("SPACE")
+
+    def test_stack_increment_alone_still_confirms_opening(self):
+        frame = np.zeros((1115, 1212, 3), np.uint8)
+        self.w.dev.frame.return_value = frame
+        old, new = self.a.copy(), self.a.copy()
+        old[34, 37, 0], new[34, 37, 0] = 4, 5
+        self.w.scan_items = Mock(side_effect=[("pre", ((True, False), [old, self.b])),
+                                             ("post", ((True, False), [new, self.b]))])
+        self.w.free_limit = 0
+        self.w.loot_log.harvest_view = Mock(return_value=([], False, False))
+
+        with patch("deskrawl.tbh_worker.visible_chests", return_value=("蓝色宝箱",)), \
+                patch("deskrawl.tbh_worker.V.battle", return_value=True), \
+                patch("deskrawl.tbh_worker.time.sleep"), \
+                patch("deskrawl.tbh_worker.time.monotonic", side_effect=count(0, .5)), \
+                patch("deskrawl.tbh_harvest.read_quantity", side_effect=lambda tile, _: int(tile[34, 37, 0])):
+            self.assertTrue(self.w.pickup())
+
+        receipt = self.w.s["last_receipt"]
+        self.assertEqual(receipt["count"], 0)
+        self.assertEqual(receipt["inventory_deltas"], [dict(slot=1, count=1, stacked=True)])
+        self.w.dev.key.assert_called_once_with("SPACE")
+
+    def test_obscured_final_records_frame_defers_opening(self):
+        before = np.zeros((1115, 1212, 3), np.uint8)
+        covered = before.copy()
+        history = [dict(event("次元盾"), records_time="20:15"), dict(event("青铜锭"), records_time="20:16")]
+        self.w.dev.frame.side_effect = chain((before, before), repeat(covered))
+        self.w.scan_items = Mock(return_value=("pre", self.pre))
+        self.w.loot_log.harvest_view = Mock(side_effect=lambda frame: (history, True, True) if frame is before
+                                            else (history[-1:], False, True))
+
+        with patch("deskrawl.tbh_worker.records_panel", return_value=(425, 304, 787, 899)), \
+                patch("deskrawl.tbh_worker.visible_chests", return_value=("蓝色宝箱",)), \
+                patch("deskrawl.tbh_worker.V.battle", return_value=True), \
+                patch("deskrawl.tbh_worker.time.sleep"), \
+                patch("deskrawl.tbh_worker.time.monotonic", side_effect=count(0, .5)):
+            self.assertFalse(self.w.pickup())
+
+        self.assertFalse(self.w.hold)
+        self.assertIsNone(self.w.s.get("pending"))
+        self.assertEqual(len(self.w.s["log_checkpoint"]["keys"]), 2)
+        self.w.dev.key.assert_not_called()
+
+    def test_last_frame_native_loot_is_reconciled_once_before_next_opening(self):
+        before = np.zeros((1115, 1212, 3), np.uint8)
+        latest, after = before.copy(), before.copy()
+        history = [dict(event("次元盾"), records_time="20:15"), dict(event("青铜锭"), records_time="20:16")]
+        native = dict(event("银锭"), records_time="20:17")
+        opened = dict(event("暴风之杖"), records_time="20:17")
+        logs = {id(before): history, id(latest): history + [native], id(after): history + [native, opened]}
+
+        def log_view(frame):
+            return logs[id(frame)], True, True
+
+        tiles = [self.a, self.b, self.a]
+        pre = ((False, False, False), tiles)
+        self.w.dev.frame.return_value = before
+        self.w.scan_items = Mock(return_value=("pre", pre))
+        self.w.loot_log.harvest_view = Mock(side_effect=log_view)
+        native_check = self.w.check_native_loot
+
+        def observe_before_key(path, pack):
+            native_check(path, pack)
+            self.w.dev.frame.return_value = latest
+
+        with patch.object(self.w, "check_native_loot", side_effect=observe_before_key), \
+                patch("deskrawl.tbh_worker.visible_chests", return_value=("蓝色宝箱",)), \
+                patch("deskrawl.tbh_worker.V.battle", return_value=True), \
+                patch("deskrawl.tbh_worker.time.sleep"), \
+                patch("deskrawl.tbh_worker.time.monotonic", side_effect=count(0, .5)):
+            self.assertFalse(self.w.pickup())
+
+        self.w.dev.key.assert_not_called()
+        self.assertIsNone(self.w.s.get("pending"))
+        self.assertEqual([row["name"] for row in self.w.s["native_log_rows"]], ["银锭"])
+
+        resumed = TBHWorker(Mock(), Mock(), self.w.path)
+        resumed.evidence = self.w.evidence
+        resumed.loot_log.harvest_view = Mock(side_effect=log_view)
+        resumed.dev.frame.return_value = latest
+        resumed.dev.key.side_effect = lambda _: setattr(resumed.dev.frame, "return_value", after)
+        mid = ((True, False, False), tiles)
+        post = ((True, True, False), tiles)
+        resumed.scan_items = Mock(side_effect=[("native", mid), ("post", post)])
+        resumed.free_limit = 0
+
+        def inventory_delta(pre, post, _):
+            return [dict(slot=slot, count=1, stacked=False) for slot in range(sum(pre[0]) + 1, sum(post[0]) + 1)]
+
+        with patch("deskrawl.tbh_harvest.load_snapshot", return_value=pre), \
+                patch("deskrawl.tbh_log_batch.inventory_changes", side_effect=inventory_delta), \
+                patch("deskrawl.tbh_worker.visible_chests", return_value=("蓝色宝箱",)), \
+                patch("deskrawl.tbh_worker.V.battle", return_value=True), \
+                patch("deskrawl.tbh_worker.time.sleep"), \
+                patch("deskrawl.tbh_worker.time.monotonic", side_effect=count(0, .5)):
+            self.assertTrue(resumed.pickup())
+            resumed.capture_loot(after, force=True)
+
+        self.assertEqual([(call.args[0], call.kwargs["observed_labels"]) for call in resumed.emit.call_args_list],
+                         [("进包", ["银锭"]), ("开箱", ["暴风之杖"])])
+        self.assertEqual(resumed.s["native_log_rows"], [])
+        self.assertIsNone(resumed.s["pending"])
+        resumed.dev.key.assert_called_once_with("SPACE")
 
     def test_real_receipts_use_full_records_after_hero_overlay_and_worker_restart(self):
         runtime = Path(__file__).resolve().parents[1] / "runtime" / "v2"

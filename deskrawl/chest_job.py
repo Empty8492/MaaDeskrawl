@@ -8,7 +8,7 @@ import numpy as np
 
 from . import vision as vis, combat_recovery, rift_vision as rv, stash, town
 from .device import Blocked, DATA, save
-from . import merchant, rift_receipt
+from . import merchant, protected_bag, rift_receipt
 from .farm import pause
 
 STAGE="warehouse_chests"
@@ -74,6 +74,8 @@ def start_daily(w):
            sales_offset=len(s.get("sold",[])),store_offset=len(s.get("receipts",[])),
            **dict.fromkeys(COUNTERS,0))
     j["batch"]=1
+    if protected_bag.started_with_potion_only(f):
+        j["potion_only"]=True
     s.pop("stash_pages",None)
     s.pop("stash_snapshots",None)
     f.stash.advance(STAGE,chest_job=j,stash_plan={})
@@ -214,9 +216,7 @@ def _begin_batch(w,frame):
 def _leave_bank(w,frame,detail):
     if not town.storage(frame) or not town.storage(w.farm.frame()):
         raise Blocked("未核实仓库面板")
-    move(w,"leave","返回裂隙 50" if w.target=="rift50" else "返回灰 4",detail)
-    w.dev.key("ESC")
-    pause(.8)
+    move(w,"leave","返回裂隙 50" if w.target=="rift50" else "返回灰 4",detail,close_unsent=True)
 
 
 def _finish_batch(w,frame):
@@ -488,11 +488,18 @@ def _ready_for_salvage(f,raw,shifted):
     view=merchant.translated(raw) if shifted else raw
     grid=merchant.grid(f,view)
     expected=sorted(int(k) for k in j["offers"])
-    other=set(grid.occupied)-set(range(5))-set(expected)
+    prefix=protected_bag.prefix(s)
+    protected=set(range(prefix))
+    if protected.intersection(expected):
+        return False
+    if prefix==1 and (not protected_bag.first_potion(view)
+                      or any(protected_bag.locked(view,i) for i in expected)):
+        return False
+    other=set(grid.occupied)-protected-set(expected)
     # A full-bag button is only safe if all non-target items have been
     # identified as non-equipment, or removed to the warehouse beforehand.
     if (not expected or grid.count!=f.last_count or not set(expected).issubset(grid.occupied)
-            or not other.issubset(set(j.get("inert",[]))) or set(range(5))-set(grid.occupied)):
+            or not other.issubset(set(j.get("inert",[]))) or protected-set(grid.occupied)):
         return False
     if not all(j["drops"].get(str(i))==s.get("new_slots",{}).get(str(i))
                and j["drops"].get(str(i)) for i in expected):
@@ -628,15 +635,17 @@ def _store_remaining(w,frame,info):
     f=w.farm
     s=f.session
     j=s["chest_job"]
-    candidates=[int(p) for p,n in s["stash_pages"].items() if n<50]
+    pages=s["stash_pages"]
+    candidates=[int(p) for p,n in pages.items() if n<50]
     if not candidates:
-        if not town.confirmed_full(s["stash_pages"]):
+        if not town.confirmed_full(pages):
             raise Blocked("未确认全部仓页容量，保留物品")
         s.update(no_space=True,bag_blocked=True)
         w.fallback("仓库已满，停止整理后回灰 4")
         return _leave_bank(w,frame,"仓库已满，停止收存")
-    target=min(candidates,key=lambda p:s["stash_pages"][str(p)])
-    if info["page"]!=target and 50-info["occupied"]<info["bag"]-5:
+    target=min(candidates,key=lambda p:pages[str(p)])
+    current=info["page"]
+    if current!=target and (str(current) not in pages or 50-info["occupied"]<info["bag"]-protected_bag.prefix(s)):
         f.stash.change_page(target)
         return
     _store_receipt(w,chest_store.run(f,j))
@@ -671,10 +680,15 @@ def _enter_bank(w):
     s=f.session
     j=s["chest_job"]
     frame,info=_stable(w)
+    prefix=protected_bag.prefix(s)
+    if prefix==1 and not protected_bag.first_potion(frame):
+        raise Blocked("首格锁定药品未核实，保留仓库现场")
     restore_pages(w,frame)
     if "queue" not in j:
         _pages(w,frame,info)
         frame,info=_stable(w)
+        if prefix==1 and not protected_bag.first_potion(frame):
+            raise Blocked("换页后首格锁定药品待核")
     if s.get("stash_plan"):
         return _store(w,frame,info)
     if j.pop("isolating",False):
@@ -682,9 +696,9 @@ def _enter_bank(w):
         w.dev.key("ESC")
         pause(.8)
         return move(w,"review","复核保护后的传奇分解范围")
-    if j.get("allow_store_all") and info["bag"]>5:
+    if j.get("allow_store_all") and info["bag"]>prefix:
         from .chest_store import protected_only
-        if not protected_only(frame,info["bag"]):
+        if not protected_only(frame,info["bag"],prefix):
             return _store_remaining(w,frame,info)
     if j.pop("settling",False):
         w.emit("入库整理" if j.get("daily") else "开箱整理",
@@ -776,7 +790,16 @@ def step(w,frame):
         move(w,"bulk","核实商店筛选",bulk_equipment=True)
     elif phase=="leave":
         if not combat_recovery.clear_town(frame):
-            raise Blocked("等待关闭仓库，未确认城镇画面")
+            if j.get("close_unsent") is not True or not town.storage(frame) or not town.storage(f.frame()):
+                raise Blocked("等待关闭仓库，未确认城镇画面")
+            w.dev.check()
+            # An error in key() can also mean the key went down. Persist first.
+            j.pop("close_unsent")
+            f.persist()
+            w.dev.key("ESC")
+            pause(.8)
+            return False
+        j.pop("close_unsent",None)
         j.update(active=False,phase="仓库整理结束")
         s.pop("stash_pages",None)
         s.pop("stash_snapshots",None)
