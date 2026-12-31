@@ -89,6 +89,19 @@ def quantity(frame, slot, reader):
     return 1 if white.sum()<5 else None
 
 
+def _gold_glow_only(before,after):
+    """A pulsing gold tint changes the white mask without drawing digits."""
+    shift=after.astype(np.int16)-before.astype(np.int16)
+    if shift[:,:,2].sum()<0:
+        shift=-shift
+    blue,green,red=cv2.split(shift)
+    # Require a broad tint with opposite colour shifts across the entire
+    # corner. Even a partial white stroke breaks this condition.
+    return (blue.max()<=0 and blue.min()<=-2 and green.min()>=0 and red.min()>=0
+            and np.all(np.abs(red-green)<=2+np.maximum(red,green)//10)
+            and np.count_nonzero(red>=8)>=40)
+
+
 def changes(before, after, reader, replacement=None):
     old,new=(vis.scan_grid(f,499,767) for f in (before,after))
     if old.count is None or new.count is None:
@@ -111,7 +124,7 @@ def changes(before, after, reader, replacement=None):
         q0,q1=(quantity(f,s,reader) for f in (before,after))
         if q0 is not None and q1 is not None and q1>q0:
             result[s]=(True,q1-q0)
-        elif q0 is None or q1 is None:
+        elif (q0 is None or q1 is None) and not _gold_glow_only(x,y):
             result[s]=(True,None)
     return result
 

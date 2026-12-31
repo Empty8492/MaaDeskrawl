@@ -40,6 +40,23 @@ class DeskHarvest(TestCase):
     def setUpClass(cls):
         cls.reader=LootReader()
 
+    def test_gold_glow_crossing_white_threshold_is_not_a_stack(self):
+        original=np.zeros((1068,1920,3),np.uint8)
+        lit=original.copy()
+        xy=point(0)
+        h._tile(original,xy)[25:41,25:44]=150
+        h._tile(lit,xy)[25:41,25:44]=(140,233,228)
+        grid=Mock(count=1,cells=[True],occupied=[0])
+        with patch.object(vision,'scan_grid',return_value=grid):
+            self.assertEqual(h.changes(original,lit,self.reader),{})
+            self.assertEqual(h.changes(lit,original,self.reader),{})
+            # Partial white strokes remain unresolved even during the glow.
+            h._tile(lit,xy)[32:36,36:39]=250
+            with patch.object(h,'quantity',side_effect=[1,None]):
+                self.assertEqual(h.changes(original,lit,self.reader),{0:(True,None)})
+            with patch.object(h,'quantity',side_effect=[1,3]):
+                self.assertEqual(h.changes(original,lit,self.reader),{0:(True,2)})
+
     def test_new_gear_mixed_with_stacked_gems(self):
         rows=h.replay_pickup(*pair("5a5e"),self.reader)
         self.assertEqual([(r["slot"],r["name"],r["count"]) for r in rows],[
