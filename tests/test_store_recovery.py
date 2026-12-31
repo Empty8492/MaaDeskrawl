@@ -166,6 +166,34 @@ class StoreRecovery(TestCase):
         reader._ocr.return_value=[("512",.999),("12",.998)]
         self.assertIsNone(store._stack_quantity(tile,reader))
 
+    def test_highlights_above_the_baseline_do_not_make_a_third_digit(self):
+        tile=np.zeros((45,45,3),np.uint8)
+        tile[26:30,13:20]=200
+        tile[27:40,34:42]=235
+        reader=Mock()
+        reader._ocr.return_value=[("4",.99),("4",.998)]
+        self.assertEqual(store._stack_quantity(tile,reader),4)
+        tile[29:40,13:16]=200
+        self.assertIsNone(store._stack_quantity(tile,reader))
+
+    def test_bare_rune_and_unreadable_badge_are_distinct(self):
+        src=stash._tile(self.before,itemcheck.point(9))
+        src[25:43]=0
+        src[25:32,29:36]=225
+        dst=src.copy()
+        reader=Mock()
+        new=self.after.copy()
+        new[733-22:733+23,1009-22:1009+23]=dst
+        with patch.object(stash,'warehouse_grid',side_effect=[
+                SimpleNamespace(count=0,cells=[False]*50),
+                SimpleNamespace(count=1,cells=[True]+[False]*49,point=lambda i:(1009,733))]):
+            target,=store._changes(np.zeros_like(new),new,reader)
+        self.assertEqual(target[1],1)
+        self.assertEqual(store._match(self.before,[9],[(dst,1,2,0)],reader)[0]["units"],1)
+        src[37:39,37:40]=235
+        self.assertIsNone(store._match(self.before,[9],[(src.copy(),None,2,0)],reader))
+        self.assertIsNone(store._match(self.before,[9],[(src.copy(),1,2,0)],reader))
+
     def test_new_hud_needs_both_opaque_buttons(self):
         frame=np.zeros((*vision.SHAPE,3),np.uint8)
         frame[1021:1059,1825:1857]=vision.template("hud-shield")

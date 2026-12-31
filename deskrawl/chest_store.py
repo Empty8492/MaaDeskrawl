@@ -50,6 +50,23 @@ def protected_only(frame, expected, prefix=5):
             and all(locked(frame,i) for i in bag.occupied[prefix:]))
 
 
+def _clear_baseline(tile,right):
+    # The bottom strokes of every counter reach this band. Pale artwork
+    # above it can extend horizontally across several digit positions.
+    band=tile[35:43,:right].astype(np.int16)
+    return (band.shape==(8,right,3) and
+            not np.any((band.min(2)>120)&(np.ptp(band,axis=2)<40)))
+
+
+def _transfer_quantity(tile,reader):
+    value=stash._quantity(tile,reader)
+    if value is None and _clear_baseline(tile,44):
+        # This is only for a newly occupied destination and its source.
+        # A merge into an existing stack still requires two readable numbers.
+        return 1
+    return value
+
+
 def _stack_quantity(tile,reader):
     # Adjacent numerals can merge into one connected component. Read the
     # entire neutral-coloured number, including the leading digit, twice.
@@ -67,7 +84,13 @@ def _stack_quantity(tile,reader):
                              ((5,5),(7,7))))
     values=[v for v,score in reader._ocr(images)
             if score>=.97 and len(v)==3 and v.isdecimal() and not v.startswith("0")]
-    return int(values[0]) if len(values)==2 and values[0]==values[1] else None
+    if values:
+        return int(values[0]) if len(values)==2 and values[0]==values[1] else None
+    if _clear_baseline(tile,31):
+        single=stash._quantity(tile,reader)
+        if single is not None and 2<=single<=9:
+            return single
+    return None
 
 
 def _changes(a,b,reader):
@@ -82,7 +105,7 @@ def _changes(a,b,reader):
             continue
         first,last=(stash._tile(im,after.point(i)) for im in (a,b))
         if not before.cells[i]:
-            result.append((last,stash._quantity(last,reader),i))
+            result.append((last,_transfer_quantity(last,reader),i))
             continue
         if cv2.absdiff(first,last).mean()<=.75:
             continue
@@ -127,7 +150,7 @@ def _match(before,slots,changes,reader,stacked=()):
         target,n,page,pos=changes[i]
         if (slot,i) not in cache:
             tile,units=inputs[slot]
-            cache[slot,i]=(n==units and (same_art(tile,target)
+            cache[slot,i]=(type(units) is int and units>0 and n==units and (same_art(tile,target)
                              or _aligned(tile,target,(page,pos) in stacked)))
         return cache[slot,i]
     def assign(slot,seen):
@@ -142,7 +165,7 @@ def _match(before,slots,changes,reader,stacked=()):
     inputs={}
     for slot in slots:
         tile=stash._tile(before,itemcheck.point(slot))
-        inputs[slot]=(tile,stash._quantity(tile,reader))
+        inputs[slot]=(tile,_transfer_quantity(tile,reader))
         if not assign(slot,set()):
             return None
     return [dict(slot=slot+1,page=changes[i][2],destination=changes[i][3]+1,units=changes[i][1])
