@@ -30,6 +30,30 @@ def spawn():
 
 
 class RiftLogin(unittest.TestCase):
+    def test_panned_grocer_requires_snow_and_independent_vault_or_hover(self):
+        import cv2
+        frame=canvas()
+        roof_image=vis.template('shop-roof')
+        # Same roof at a different sampling phase, with high-frequency noise.
+        noise=np.random.default_rng(22).normal(0,roof_image.std()*.83,roof_image.shape)
+        sampled=np.clip(roof_image.astype(float)+noise,0,255).astype(np.uint8)
+        put(frame,1062,755,sampled)
+        score,_=vis.locate(frame,'shop-roof',(850,733,1390,839))
+        self.assertTrue(.74<=score<.80,score)
+        self.assertIsNone(roof(frame))
+        put(frame,1063,902,vis.template('arrival-vault'))
+        self.assertIsNone(roof(frame))
+        frame[964:996,990:1221,0]=210
+        self.assertEqual(roof(frame),(1093,922))
+        frame[901:953,1050:1150]=0
+        self.assertIsNone(roof(frame))
+        put(frame,1076,902,vis.template('arrival-vault'))
+        self.assertIsNone(roof(frame))
+        with patch('deskrawl.town.chest_hover',return_value=True):
+            self.assertEqual(roof(frame),(1093,922))
+            frame[755:811,1062:1182]=0
+            self.assertIsNone(roof(frame))
+
     def setUp(self):
         tmp=TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

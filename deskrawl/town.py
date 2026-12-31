@@ -37,6 +37,27 @@ def animated_battle(first,second):
     region=cv2.absdiff(first[880:1020,984:1530],second[880:1020,984:1530])
     return bool((region.max(axis=2)>38).mean()>.095)
 
+def _panned_grocer(frame,center):
+    """Verify the post-shop camera using the roof, snow and vault together."""
+    x,y=center
+    point=(x-29,y+139)
+    def smooth_match(name,cx,cy,minimum):
+        ref=vis.template(name)
+        h,w=ref.shape[:2]
+        left,top=cx-w//2,cy-h//2
+        patch=frame[top:top+h,left:left+w]
+        if patch.shape!=ref.shape:return False
+        def blur(im):return cv2.GaussianBlur(im,(5,5),0)
+        return cv2.matchTemplate(blur(patch),blur(ref),cv2.TM_CCOEFF_NORMED)[0,0]>=minimum
+    snow=frame[y+181:y+213,x-132:x+99,0]
+    if (snow.shape!=(32,231) or (snow>150).mean()<.65
+            or not smooth_match('shop-roof',x,y,.85)):
+        return None
+    if (smooth_match('arrival-vault',x-26,y+143,.93) or chest_hover(frame,point)):
+        return point
+    return None
+
+
 def roof(frame):
     strength, center=vis.locate(frame,'snowroof',(300,730,1170,911))
     if strength<.73 or center is None:
@@ -44,6 +65,9 @@ def roof(frame):
         # surrounding snow are independently checked before a chest hover.
         match,p=vis.locate(frame,'shop-roof',(850,733,1390,839))
         if match<.80 or p is None:
+            if p is not None and match>=.74:
+                confirmed=_panned_grocer(frame,p)
+                if confirmed:return confirmed
             # On the route from the login spawn the vault is viewed head-on.
             # Require the matching chest as well as the roof at this angle.
             if (vis.near(frame,'arrival-roof',923,777,4,.91)
