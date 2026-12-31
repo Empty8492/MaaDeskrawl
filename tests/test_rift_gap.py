@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from deskrawl.ledger import Ledger
-from deskrawl.rift_receipt import missed_clear
+from deskrawl.rift_receipt import check_boundary, missed_clear
 from deskrawl.rift_worker import DeskWorker
 
 
@@ -50,11 +50,40 @@ class MissingClearTests(TestCase):
                 for _ in range(2):
                     worker.route['skull_balance']=dict(balance=100,clears=2)
                     DeskWorker._record_skull_balance(worker,91)
-                recent=db.recent_runs(10)
-                self.assertEqual(len(recent),4)
-                self.assertEqual(recent[-1][2]['cumulative'],8)
-                self.assertIsNone(recent[-1][2]['duration'])
+                self.assertEqual(len(db.recent_settlements(10)),3)
+                recovered=db._db.execute("""SELECT json_extract(data,'$.cumulative'),
+                        json_extract(data,'$.duration') FROM events WHERE event_key LIKE '%-gap'""").fetchall()
+                self.assertEqual([tuple(row) for row in recovered],[(8,None)])
                 self.assertEqual(len([c for c in worker.emit.call_args_list if c.args[0]=='通关']),1)
                 self.assertEqual(worker.farm.dev.mock_calls,[])
             finally:
                 db.close()
+
+    def test_balance_before_next_settlement_waits_for_two_more_confirmations(self):
+        earlier=[('rift-'+letter*32,stamp,dict(self.runs[0][2],cumulative=n,total_seconds=total))
+                 for letter,stamp,n,total in [('a',-174,5,438),('b',-84,6,526)]]
+        series=earlier+self.runs
+        self.assertIsNone(missed_clear(series,2,9,boundary=earlier[0][0]))
+        self.assertIsNone(missed_clear(series,2,6,boundary=series[2][0]))
+        with TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            db=Mock()
+            db.recent_settlements.side_effect=[series[:3],series]
+            worker=SimpleNamespace(db=db,folder=folder,state={},emit=Mock(),_save=Mock(),
+                farm=SimpleNamespace(session=dict(stage='farm',id='trip',start=-200),dev=Mock()),
+                route=dict(win_key='1'*32,skull_balance=dict(balance=100,clears=2)))
+            DeskWorker._record_skull_balance(worker,91)
+            self.assertIn('skull_gap',worker.route)
+            worker.route['skull_balance']['clears']=1
+            check_boundary(worker)
+            db.event.assert_not_called()
+            for key,_,_ in series:
+                (folder/(key+'.png')).touch()
+            worker.route.update(win_key='3'*32,skull_balance=dict(balance=91,clears=2))
+            check_boundary(worker)
+            check_boundary(worker)
+            db.event.assert_called_once()
+            self.assertEqual(db.event.call_args.args[1]['cumulative'],8)
+            self.assertEqual(worker.route['skull_balance'],dict(balance=91,clears=2))
+            self.assertNotIn('skull_gap',worker.route)
+            self.assertEqual(worker.farm.dev.mock_calls,[])

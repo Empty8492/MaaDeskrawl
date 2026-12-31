@@ -17,6 +17,13 @@ ROOT = Path(__file__).resolve().parents[1] / "runtime"
 
 
 class TransparentEdgeTests(unittest.TestCase):
+    def test_failure_spacing_is_stable_and_preserves_the_level(self):
+        def failure(level):
+            return _read_event('[战斗]折磨瘟疫之地'+level+' 挑战失败（',.98,'战斗')
+        self.assertEqual(failure('20'),failure(' 20'))
+        self.assertEqual(failure('20')['kind'],'提示')
+        self.assertNotEqual(failure('20'),failure(' 21'))
+
     def test_scrolling_chest_suffix_does_not_hide_a_new_system_gain(self):
         old=_read_event('[战斗]获得了普通宝箱(血之祭司]',.98,'战斗')
         fresh=_read_event('[战斗]获得了普通宝箱（血之祭司）',.98,'战斗')

@@ -247,9 +247,11 @@ class Ledger:
                 WHERE kind='run' AND event_key=?""",
                 (duration,source,key))
 
-    def recent_runs(self, limit):
+    def recent_settlements(self, limit):
+        """Only original observations can corroborate a missing settlement."""
         rows = self._db.execute(
-            "SELECT event_key,created_at,data FROM events WHERE kind='run' ORDER BY id DESC LIMIT ?",
+            """SELECT event_key,created_at,data FROM events WHERE kind='run'
+               AND (event_key IS NULL OR event_key NOT LIKE 'rift-%-gap') ORDER BY id DESC LIMIT ?""",
             (limit,),
         ).fetchall()
         return [(key, datetime.fromisoformat(stamp).timestamp(), json.loads(data))

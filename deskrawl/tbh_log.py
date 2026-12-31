@@ -108,6 +108,10 @@ def _read_event(text: str, score: float, source: str) -> dict | None:
     if body.startswith("通关"):
         return None
     if score >= 0.94:
+        if source == "战斗" and "挑战失败" in body:
+            # OCR can insert a space before the level number on scroll.
+            # Keep a failure as a notice, never a completion.
+            body = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=\d+\s*挑战失败)", "", body)
         return {"kind": "提示", "detail": body}
     return None
 

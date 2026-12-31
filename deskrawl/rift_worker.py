@@ -629,22 +629,21 @@ class DeskWorker:
         if prior and balance == prior["balance"]:
             return
         self.route["skull_balance"] = {"balance": balance, "clears": 0}
+        self.route.pop("skull_gap",None)
         self._save()
         if prior and balance < prior["balance"] and prior["clears"]:
             net_decrease = prior["balance"] - balance
             if net_decrease == 3 * (prior["clears"] + 1) and self.farm.session.get("stage")=="farm":
-                from .rift_receipt import missed_clear
-                runs = self.db.recent_runs(prior["clears"] + 1)
+                from .rift_receipt import missed_clear, record_gap
+                runs = self.db.recent_settlements(prior["clears"] + 1)
                 gap = missed_clear(runs,prior["clears"],net_decrease)
-                if (gap and runs[0][1] >= self.farm.session["start"]
-                        and runs[-1][0] == "rift-" + self.route.get("win_key","")
-                        and all((self.folder/(k+".png")).is_file() for k in gap["evidence_keys"])):
-                    proof=dict(map=rv.RIFT,mode="rift50",tier=50,result="通关",wave=10,
-                               duration=None,duration_source="按累计通关、总耗时及头骨余额补录",**gap)
-                    if self.db.event("run",proof,gap["evidence_keys"][1]+"-gap"):
-                        prior["clears"]+=1
-                        self.emit("通关",f"神话裂隙 50 层 · 补录累计第 {gap['cumulative']} 次",
-                                  mode="rift50",recovered=True,**gap)
+                if record_gap(self,runs,gap):
+                    prior["clears"]+=1
+                elif (gap is None and len(runs)==prior["clears"]+1 and self.farm.session.get("id")
+                      and runs[-1][0]=="rift-"+self.route.get("win_key","")):
+                    self.route["skull_gap"]=dict(observed=prior["clears"],decrease=net_decrease,
+                                                 boundary=runs[-1][0],trip=self.farm.session["id"])
+                    self._save()
             self.emit(
                 "头骨余额",
                 f"炼狱头骨净减 {net_decrease} 个，期间核实通关 {prior['clears']} 次",
@@ -716,6 +715,9 @@ class DeskWorker:
         inserted = self.db.event("run", rec, key)
         if inserted:
             save(self.folder / (key + ".png"), frame[425:900, 580:1335])
+            if self.route.get("skull_gap"):
+                from .rift_receipt import check_boundary
+                check_boundary(self)
             self.emit(
                 "通关",
                 rv.RIFT,
