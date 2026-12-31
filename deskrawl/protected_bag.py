@@ -9,8 +9,25 @@ def locked(frame, slot, *, right=False):
     x, y = itemcheck.point(slot)
     if right:
         x, y = x + 735, y - 38
-    return any(vision.near(frame, f"locked{k}", x + 9, y - 22, 3, .80)
-               for k in range(4))
+    if any(vision.near(frame, f"locked{k}", x + 9, y - 22, 3, .80)
+           for k in range(4)):
+        return True
+    if slot!=0 or not vision.near(frame,"starter-potion",x-14,y-21,3,.85):
+        return False
+    # Only the first potion can use fractional registration. Preserve the
+    # lock correlation threshold and require two templates at its corner.
+    import cv2
+    patch=frame[y-25:y,x+6:x+26]
+    if patch.shape!=(25,20,3):return False
+    def enlarge(im):
+        return cv2.resize(im,None,fx=4,fy=4,interpolation=cv2.INTER_CUBIC)
+    area=enlarge(patch)
+    votes=0
+    for k in range(4):
+        scores=cv2.matchTemplate(area,enlarge(vision.template(f"locked{k}")),cv2.TM_CCOEFF_NORMED)
+        if scores[8:17,8:17].max()>=.80:
+            votes+=1
+    return votes>=2
 
 
 def first_potion(frame, *, right=False):

@@ -91,13 +91,21 @@ def origin(app,slot,frame,*,shop=False):
     if shop:
         # Shop placement changes the subpixel phase. Keep hue and texture,
         # using only the part above the animated glow and stack counter.
-        def smooth(a,y):
-            patch=cv2.getRectSubPix(a,(28,17),(15.5,y))
+        def smooth(a,y,x=15.5):
+            patch=cv2.getRectSubPix(a,(28,17),(x,y))
             return cv2.resize(cv2.GaussianBlur(patch,(5,5),1.15),(14,8),interpolation=cv2.INTER_AREA)
         a=smooth(saved,10)
-        return bool(a.std()>10 and any(cv2.absdiff(a,b).mean()<6 and
-                cv2.matchTemplate(a,b,cv2.TM_CCOEFF_NORMED)[0,0]>.96
-                for b in (smooth(now,10.5),smooth(now,10))))
+        def matches(b,threshold):
+            return (cv2.absdiff(a,b).mean()<6 and
+                    cv2.matchTemplate(a,b,cv2.TM_CCOEFF_NORMED)[0,0]>threshold)
+        if a.std()<=10:return False
+        if any(matches(smooth(now,y),.96) for y in (10.5,10)):return True
+        # The shop grid can also shift half a pixel horizontally. Only
+        # compare the exact same daily drop, with a stricter colour match.
+        from .protected_bag import prefix
+        job=app.session.get('chest_job') or {}
+        return bool(prefix(app.session)==1 and job.get('drops',{}).get(str(slot))==key
+                    and matches(smooth(now,10.5,16),.98))
     # The timed buff bar behind the transparent grid changes the lower glow
     # in either direction. Require an unchanged textured upper two thirds.
     delta=saved.astype(np.int16)-now.astype(np.int16)

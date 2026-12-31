@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 
 from deskrawl import bulk_sale, chest_job, chest_salvage, chest_store, itemcheck
@@ -71,6 +72,39 @@ class PotionLayoutTests(TestCase):
             ready.return_value=True
             shop[707:725,1243:1256]=0
             self.assertFalse(bulk_sale.warehouse_batch(self.session,shop,[0,1]))
+
+    def test_fractional_lock_on_the_starter_potion_only(self):
+        shop=np.zeros_like(self.start)
+        self.potion(shop,735,-38)
+        glyph=vision.template('locked2')
+        moved=cv2.warpAffine(glyph,np.float32([[1,0,.5],[0,1,-.5]]),(13,18),
+                             flags=cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE)
+        shop[707:725,1243:1256]=cv2.addWeighted(moved,.6,np.full_like(moved,60),.4,0)
+        self.assertTrue(bag.first_potion(shop,right=True))
+        shop[707:725,1243:1256]=60
+        self.assertFalse(bag.first_potion(shop,right=True))
+
+    def test_fractional_shop_art_requires_the_same_daily_drop(self):
+        slot=11
+        x,y=itemcheck.point(slot)
+        key='trip-0-10-12'
+        src=np.zeros((332,494,3),np.uint8)
+        tile=stash._tile(src,(x-462,y-736))
+        tile[:]=cv2.GaussianBlur(np.random.default_rng(1).integers(0,256,tile.shape,dtype=np.uint8),(3,3),.8)
+        tile[:]=np.clip((tile.astype(float)-128)*1.8+128,0,255)
+        cur=stash._tile(self.start,(x,y))
+        cur[:]=cv2.warpAffine(tile,np.float32([[1,0,.5],[0,1,.5]]),(45,45),flags=cv2.INTER_CUBIC)
+        self.session.update(id='trip',new_slots={str(slot):key})
+        self.job['drops']={str(slot):key}
+        with tempfile.TemporaryDirectory() as temp:
+            f=SimpleNamespace(session=self.session,evidence=Path(temp))
+            cv2.imencode('.png',src)[1].tofile(str(f.evidence/(key+'-bag.png')))
+            self.assertTrue(itemcheck.origin(f,slot,self.start,shop=True))
+            self.job['drops']={}
+            self.assertFalse(itemcheck.origin(f,slot,self.start,shop=True))
+            self.job['drops']={str(slot):key}
+            cur[:]=255-cur
+            self.assertFalse(itemcheck.origin(f,slot,self.start,shop=True))
 
     def test_salvage_excludes_protected_slots_and_unknown_materials(self):
         with self.assertRaises(Blocked):
