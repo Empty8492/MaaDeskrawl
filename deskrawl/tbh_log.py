@@ -443,6 +443,7 @@ class TBHLog:
     def __init__(self, *, observe_clipped_clears=False) -> None:
         self._reader = LootReader()
         self._records_ocr: OrderedDict[tuple, tuple[str, float]] = OrderedDict()
+        self._colour_reads = OrderedDict()
         self._visible: list[tuple] | None = []
         self._visible_records = None
         self._last_coherent = None
@@ -478,6 +479,46 @@ class TBHLog:
             self._records_ocr.popitem(last=False)
         return results
 
+    def _check_obscured_gain(self, event, row):
+        """Isolate a coloured item name from overlapping battle effects."""
+        if (not event or event.get("channel")!="系统" or event.get("kind")!="获得"
+                or event.get("quality")!="待核" or row.shape[0]!=21):
+            return event
+        from .market_catalog import catalog, EQUIPMENT
+        name=event["loot"]
+        names=catalog("tbh").by_name
+        if not names or name in names or not re.fullmatch(r"[\u3400-\u9fff]{3,9}",name):
+            return event
+        # The clock, channel and 获得了 occupy the first 165 pixels.
+        pixels=row[:,165:,:3].astype(np.int32)
+        peak=pixels.max(axis=2)
+        ink=(peak>=85)&(peak-pixels.min(axis=2)>=50)
+        if ink.sum()<60:
+            return event
+        for grade,colour in _RECORDS_GRADES:
+            match=(np.abs(pixels*255-peak[:,:,None]*colour)<=peak[:,:,None]*5).all(axis=2)
+            if np.count_nonzero(ink&match)<.65*ink.sum():
+                continue
+            line=np.where(match & (peak>10),peak,0).astype(np.uint8)
+            key=(line.shape,line.tobytes())
+            if key not in self._colour_reads:
+                images=[np.pad(cv2.resize(line,None,fx=z,fy=z),((4,4),(5,5))) for z in (1,2,3)]
+                self._colour_reads[key]=self._reader._ocr(images)
+                if len(self._colour_reads)>_RECORDS_CACHE_SIZE:
+                    self._colour_reads.popitem(last=False)
+            votes=self._colour_reads[key]
+            if len(votes)!=3 or not all(text==votes[0][0] and score>=.97 for text,score in votes):
+                return event
+            candidate=votes[0][0]
+            # Equipment listings omit some grades. Confirm the name and
+            # category there, but take the grade only from the visible ink.
+            versions=names.get(candidate)
+            if (versions and all(item.group in EQUIPMENT for item in versions)
+                    and len(name)==len(candidate) and sum(a!=b for a,b in zip(name,candidate))==1):
+                return dict(event,loot=candidate,detail=candidate,quality=grade)
+            return event
+        return event
+
     def _read_frame(self, frame: np.ndarray, *, include_anchors=False) -> tuple[list[dict], bool | None, bool]:
         bounds = records_panel(frame)
         if bounds is None:
@@ -491,7 +532,7 @@ class TBHLog:
                 text, score = self._read_record_text(rows)[0]
                 event = _read_records_event(text, score, row, require_channel=True)
                 if event is not None:
-                    return [event], True, True
+                    return [self._check_obscured_gain(event,row)], True, True
                 # A single unverified clock can be a covered old line.
                 events, complete = self._decoded(frame)
                 if complete:
@@ -506,6 +547,8 @@ class TBHLog:
         readable = 0
         for row, (text, score) in zip(rows, self._read_record_text(rows)):
             event = _read_records_event(text, score, row)
+            if bounds is None:
+                event = self._check_obscured_gain(event,row)
             if event is None:
                 event = _clipped_records_clear(text, score, row,
                                                for_observer=bounds is None and self._observe_clipped_clears)

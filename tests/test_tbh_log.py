@@ -17,6 +17,40 @@ ROOT = Path(__file__).resolve().parents[1] / "runtime"
 
 
 class TransparentEdgeTests(unittest.TestCase):
+    def test_colour_retry_repairs_one_covered_name_without_merging_repeats(self):
+        log=TBHLog()
+        row=np.zeros((21,238,3),np.uint8)
+        row[4:17,169:236:2]=(255,159,81)
+        noise=row.copy()
+        noise[14:19,192:233]=(25,135,190)
+        self.assertEqual(_records_quality(noise),'待核')
+        clean=('[05:54][系统]获得了次元铠甲',.99)
+        weak=('[05:54][系统]获得了次元锚甲',.905)
+        with patch('deskrawl.tbh_log._transparent_records',return_value=([row,noise],None)), \
+                patch.object(log,'_read_record_text',return_value=[clean,weak]), \
+                patch.object(log._reader,'_ocr',return_value=[('次元铠甲',.99)]*3) as read:
+            events,_,_=log.harvest_view(np.zeros((1,1,3),np.uint8))
+            self.assertEqual([(r['loot'],r['quality']) for r in events],[('次元铠甲','稀有')]*2)
+            self.assertEqual(events[1]['detail'],'次元铠甲')
+            self.assertEqual(len(read.call_args.args[0]),3)
+            log.harvest_view(np.zeros((1,1,3),np.uint8))
+            read.assert_called_once()
+
+    def test_colour_retry_does_not_guess_a_different_or_uncertain_item(self):
+        row=np.zeros((21,238,3),np.uint8)
+        row[4:17,169:236:2]=(255,159,81)
+        row[14:19,192:233]=(25,135,190)
+        weak=('[05:54][系统]获得了次元锚甲',.905)
+        for votes in [[('次元铠甲',.99)]*2+[('次元铠甲',.90)],
+                      [('次元铠甲',.99)]*2+[('次元头盔',.99)],
+                      [('次元头盔',.99)]*3,[('次元猫甲',.99)]*3]:
+            log=TBHLog()
+            with patch('deskrawl.tbh_log._transparent_records',return_value=([row,row],None)), \
+                    patch.object(log,'_read_record_text',return_value=[weak,weak]), \
+                    patch.object(log._reader,'_ocr',return_value=votes):
+                events,_,_=log.harvest_view(np.zeros((1,1,3),np.uint8))
+                self.assertEqual([(r['loot'],r['quality']) for r in events],[('次元锚甲','待核')]*2)
+
     def test_failure_spacing_is_stable_and_preserves_the_level(self):
         def failure(level):
             return _read_event('[战斗]折磨瘟疫之地'+level+' 挑战失败（',.98,'战斗')
