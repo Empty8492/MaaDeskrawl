@@ -575,6 +575,16 @@ class TBHLog:
         added = _new_suffix(keys, previous, events)
         if not added and not rebase:
             return None, []
+        # Battle effects can cover the last character of 获得了, leaving a
+        # high-confidence generic notice. Commit the clean prefix only for
+        # newly appended rows. A later clear frame can still confirm the gain.
+        while (added and added[-1].get("channel")=="系统"
+               and added[-1].get("kind")=="提示"
+               and added[-1].get("detail","").startswith("获得")):
+            added=added[:-1]
+            keys=keys[:-1]
+            if not added:
+                return previous, []
         return keys, [event for event in added if not event.get("anchor_only")]
 
     def fresh(self, frame: np.ndarray, now: float | None = None, view=None) -> list[dict]:

@@ -17,6 +17,28 @@ ROOT = Path(__file__).resolve().parents[1] / "runtime"
 
 
 class TransparentEdgeTests(unittest.TestCase):
+    def test_covered_last_gain_does_not_advance_past_the_clean_row(self):
+        def row(minute,body):
+            event=_read_event('[系统]'+body,.96,'系统')
+            return dict(event,records_time=minute,channel='系统')
+        base=[row('06:01','获得了黄玉'),row('06:02','获得了银锭')]
+        boots=row('06:05','获得了永恒靴')
+        blurred=row('06:05','获得子永恒之弓')
+        bow=row('06:05','获得了永恒之弓')
+        def advance(keys,*events):
+            return TBHLog.harvest_window((list(events),True,True),keys)
+        keys,_=advance(None,*base)
+        during,added=advance(keys,*base,boots,blurred)
+        self.assertEqual([x['loot'] for x in added if x['kind']=='获得'],['永恒靴'])
+        self.assertEqual(advance(during,*base,boots,blurred),(during,[]))
+        after,added=advance(during,*base,boots,bow)
+        self.assertEqual(added,[bow])
+        self.assertEqual(advance(after,*base,boots,bow),(after,[]))
+        self.assertEqual(advance(keys,*base,blurred),(keys,[]))
+        # A pre-existing blurred row on startup must not become fresh loot.
+        initial,_=advance(None,*base,blurred)
+        self.assertFalse(advance(initial,*base,bow)[1])
+
     def test_colour_retry_repairs_one_covered_name_without_merging_repeats(self):
         log=TBHLog()
         row=np.zeros((21,238,3),np.uint8)
