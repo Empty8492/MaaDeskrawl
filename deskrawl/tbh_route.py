@@ -187,13 +187,28 @@ def native_plague(w,frame):
     p=V.locate(frame,'pollution-label')
     if not p or not V.locate(frame,'plague-selected'):return None
     x,y=p
-    gray=cv2.cvtColor(frame[y+18:y+42,x-83:x+84],cv2.COLOR_BGR2GRAY)
-    pairs=[]
+    strip=frame[y+18:y+42,x-83:x+84]
+    if strip.shape[:2]!=(24,167):return None
+    gray=cv2.cvtColor(strip,cv2.COLOR_BGR2GRAY)
+    def fraction(text):
+        match=re.fullmatch(r'(\d+(?:,\d{3})*)\s*/\s*(\d+(?:,\d{3})*)',text.strip())
+        if match:return tuple(int(v.replace(',','')) for v in match.groups())
+    readings=[]
     for scale in (2,3):
         s,score=w.log._reader._ocr([cv2.resize(gray,None,fx=scale,fy=scale)])[0]
-        match=re.fullmatch(r'([\d,]+)\s*/\s*([\d,]+)',s.strip())
-        if score>=.90 and match:pairs.append(tuple(int(v.replace(',','')) for v in match.groups()))
-    return pairs[0] if len(pairs)==2 and pairs[0]==pairs[1] and pairs[0][1]>0 else None
+        readings.append((fraction(s),score))
+    (first,a),(second,b)=readings
+    if not first or first!=second or not first[1]:return None
+    if min(a,b)>=.90:return first
+    # Only recheck a positive balance read identically at both scales.
+    # A zero can trigger a route switch and still requires two strong reads.
+    if not first[0] or min(a,b)<.85 or max(a,b)<.90:return None
+    binary=cv2.threshold(gray,155,255,cv2.THRESH_BINARY)[1]
+    votes=w.log._reader._ocr([cv2.resize(im,None,fx=3,fy=3) for im in (binary,strip[:,:,1])])
+    if (len(votes)==2 and all(fraction(s)==first and score>=.90 for s,score in votes)
+            and max(score for _,score in votes)>=.97):
+        return first
+    return None
 
 
 def plague_strength(w,frame):

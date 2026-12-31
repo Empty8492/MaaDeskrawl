@@ -32,6 +32,25 @@ class AutomationTests(TestCase):
         self.assertIsNone(resource([word('79/1'),word('腐蚀强度20')]))
         self.assertEqual(resource([word('当前污染度:1,234/9900')]),1234)
 
+    def test_native_fraction_requires_consensus_on_a_marginal_read(self):
+        from deskrawl import tbh_route as route
+        reader=Mock()
+        self.w.log._reader=reader
+        strong=('851/500',.95)
+        weak=('851/500',.88)
+        with patch.object(route.V,'locate',return_value=(130,120)):
+            reader._ocr.side_effect=[[strong],[weak],[('851/500',.99),strong]]
+            self.assertEqual(route.native_plague(self.w,self.frame),(851,500))
+            for alternate in [('851/500',.80),('851/500',.93),('851/50',.99),('85/500',.99)]:
+                reader._ocr.side_effect=[[strong],[weak],[alternate,strong]]
+                self.assertIsNone(route.native_plague(self.w,self.frame))
+            for a,b in [(strong,('85/500',.98)),(weak,weak),(('0/500',.98),('0/500',.89))]:
+                reader._ocr.side_effect=[[a],[b]]
+                self.assertIsNone(route.native_plague(self.w,self.frame))
+            reader._ocr.side_effect=[[('0/500',.98)],[('0/500',.98)]]
+            self.assertEqual(route.native_plague(self.w,self.frame),(0,500))
+        self.dev.click.assert_not_called()
+
     def test_portal_confirmed_between_turns_reveals_log_once(self):
         w=self.w
         with patch('deskrawl.tbh_actions.navigate') as navigate, \
