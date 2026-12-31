@@ -389,14 +389,27 @@ class TBHWorker:
             frame=self.dev.frame()
         return frame
 
+    def _scan_native_loot(self):
+        # A stack near the top may change while we scan the bottom or unfold
+        # the log. Keep the previous baseline and the new rows until a full
+        # scan starts after those gains. No Space or deposit on this turn.
+        known=len(self.s.get('native_log_rows',[]))
+        path,pack=self.scan_items()
+        frame=self.reveal_log(self.dev.frame())
+        checkpoint=self.capture_loot(frame,force=True)
+        if len(self.s.get('native_log_rows',[]))>known:
+            self.phase('等待复扫背包','扫包期间新增获得日志，保留原基线复核')
+            return None
+        self.check_native_loot(path,pack)
+        return path,pack,frame,checkpoint
+
     def pickup(self):
         im=self.dev.frame()
         if not self.dev.front() or not V.battle(im):raise Blocked('等待 TBH 战斗窗口')
         self.phase('滚动检查背包','核对完整背包和底部扩容格')
-        pre_path,pre=self.scan_items()
-        before=self.reveal_log(self.dev.frame())
-        before_checkpoint=self.capture_loot(before,force=True)
-        self.check_native_loot(pre_path,pre)
+        scanned=self._scan_native_loot()
+        if scanned is None:return False
+        pre_path,pre,before,before_checkpoint=scanned
         baseline=pre[0]
         cleanup = self.cleanup_transition(baseline.count(True), len(baseline))
         if cleanup['stage'] != 'idle':
@@ -477,10 +490,9 @@ class TBHWorker:
         if result_box(frame) is not None:
             return recover_result(self,frame)
         if stage=='scan':
-            path,pack=self.scan_items()
-            self.capture_loot(self.reveal_log(self.dev.frame()),force=True)
-            self.check_native_loot(path,pack)
-            cells=pack[0]
+            scanned=self._scan_native_loot()
+            if scanned is None:return False
+            cells=scanned[1][0]
             self.persist(**self.cleanup_transition(cells.count(True), len(cells)))
             return False
         if stage=='corrode':

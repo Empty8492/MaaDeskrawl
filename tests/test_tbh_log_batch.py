@@ -319,6 +319,34 @@ class Receipts(unittest.TestCase):
         self.assertEqual(len(self.w.s["log_checkpoint"]["keys"]), 2)
         self.w.dev.key.assert_not_called()
 
+    def test_gain_while_scanning_is_not_closed_against_a_stale_bag(self):
+        frame = np.zeros((1115, 1212, 3), np.uint8)
+        self.w.dev.frame.return_value = frame
+        self.w.persist(previous_harvest="initial", harvest_session=self.w.harvest_session)
+        initial = ((True, False), [self.a, self.b])
+        fresh = ((True, False), [self.a.copy(), self.b])
+        self.w.scan_items = Mock(side_effect=[("stale", initial), ("fresh", fresh)])
+        self.w.free_limit = 0
+        self.w.reveal_log = Mock(return_value=frame)
+        def gain(*args, **kwargs):
+            self.w.persist(native_log_rows=[acquisition(event("银锭"))])
+        self.w.capture_loot = Mock(side_effect=gain)
+        with patch("deskrawl.tbh_worker.V.battle", return_value=True), \
+                patch("deskrawl.tbh_worker.visible_chests", return_value=()), \
+                patch("deskrawl.tbh_harvest.load_snapshot", return_value=initial), \
+                patch("deskrawl.tbh_log_batch.inventory_changes",
+                      return_value=[dict(slot=1, count=1, stacked=True)]):
+            self.assertFalse(self.w.pickup())
+            self.assertEqual(self.w.s["previous_harvest"], "initial")
+            self.w.emit.assert_not_called()
+            self.w.capture_loot.side_effect = None
+            self.assertTrue(self.w.pickup())
+        self.w.emit.assert_called_once()
+        self.assertEqual(self.w.emit.call_args.kwargs["identified"], {"银锭": 1})
+        self.assertEqual(self.w.s["previous_harvest"], "fresh")
+        self.assertEqual(self.w.s["native_log_rows"], [])
+        self.w.dev.key.assert_not_called()
+
     def test_last_frame_native_loot_is_reconciled_once_before_next_opening(self):
         before = np.zeros((1115, 1212, 3), np.uint8)
         latest, after = before.copy(), before.copy()
