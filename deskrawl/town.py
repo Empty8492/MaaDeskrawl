@@ -41,12 +41,15 @@ def _panned_grocer(frame,center):
     """Verify the post-shop camera using the roof, snow and vault together."""
     x,y=center
     point=(x-29,y+139)
-    def smooth_match(name,cx,cy,minimum):
+    def smooth_match(name,cx,cy,minimum,*,right_edge=False):
         ref=vis.template(name)
         h,w=ref.shape[:2]
         left,top=cx-w//2,cy-h//2
         patch=frame[top:top+h,left:left+w]
         if patch.shape!=ref.shape:return False
+        if right_edge:
+            patch,ref=patch[:,-18:],ref[:,-18:]
+            if cv2.absdiff(patch,ref).mean()>16:return False
         def blur(im):return cv2.GaussianBlur(im,(5,5),0)
         return cv2.matchTemplate(blur(patch),blur(ref),cv2.TM_CCOEFF_NORMED)[0,0]>=minimum
     snow=frame[y+181:y+213,x-132:x+99,0]
@@ -55,6 +58,13 @@ def _panned_grocer(frame,center):
         return None
     if (smooth_match('arrival-vault',x-26,y+143,.93) or chest_hover(frame,point)):
         return point
+    # The hero can stand in front of the lid after storage. Require both
+    # the exposed vault edge and the memorial across the snowy square.
+    if smooth_match('arrival-vault',x-26,y+143,.93,right_edge=True):
+        from .rift_vision import statue
+        monument=statue(frame)
+        if monument and monument[0]>x+300:
+            return point
     return None
 
 

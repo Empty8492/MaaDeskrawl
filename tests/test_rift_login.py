@@ -47,6 +47,13 @@ class RiftLogin(unittest.TestCase):
         self.assertEqual(roof(frame),(1093,922))
         frame[901:953,1050:1150]=0
         self.assertIsNone(roof(frame))
+        # After leaving storage the hero can cover most of the vault.
+        put(frame,1112,902,vis.template('arrival-vault')[:,-18:])
+        self.assertIsNone(roof(frame))
+        with patch.object(rv,'statue',return_value=(1864,811)):
+            self.assertEqual(roof(frame),(1093,922))
+            frame[901:953,1050:1150]=0
+            self.assertIsNone(roof(frame))
         put(frame,1076,902,vis.template('arrival-vault'))
         self.assertIsNone(roof(frame))
         with patch('deskrawl.town.chest_hover',return_value=True):
