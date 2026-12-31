@@ -30,6 +30,38 @@ class DailyLogReceipts(TestCase):
             return harvest.reconcile_log(image,image,Mock(),[image,image],raw_before=image,observed=image,
                                          evidence="last.png",audit=audit),audit
 
+    def test_five_row_scroll_needs_all_five_independent_icons(self):
+        names=["草药","蓝宝石","宝箱","宝箱","红宝石"]
+        tail=[event(name,1) for name in names]
+        delta={i:(i==0,1 if name=="宝箱" else None) for i,name in enumerate(names)}
+        icons=[dict(item,slot=i+1,recognition="获得提示及格位图标") for i,item in enumerate(tail)]
+        def combine(matched):
+            blank=np.zeros((1068,1920,3),np.uint8)
+            audit={}
+            def missed(frames,reader,report):
+                report.update(baseline=True,gaps=2,complete=False)
+                return []
+            with patch("deskrawl.chest_log.read_batch",side_effect=missed), \
+                 patch("deskrawl.chest_log.pickup_tail",return_value=tail), \
+                 patch.object(harvest,"changes",return_value=delta), \
+                 patch.object(vision,"counter",return_value=0), \
+                 patch.object(harvest,"reconcile",return_value=matched):
+                rows=harvest.reconcile_log(blank,blank,Mock(),[blank]*3,raw_before=blank,
+                                           observed=blank,evidence="new.png",audit=audit)
+                return rows,audit
+        values,audit=combine(icons[::-1])
+        self.assertEqual([(r["slot"],r["name"],r["count"]) for r in values],
+                         [(i+1,name,1) for i,name in enumerate(names)])
+        self.assertTrue(values[0]["stacked"])
+        self.assertTrue(audit["complete"])
+        self.assertEqual(audit["named_units"],5)
+        self.assertIsNone(audit["observed_slots"]["1"]["count"])
+        for bad in (icons[1:], [dict(icons[0],slot=2)]+icons[1:],
+                    [dict(icons[0],name="旧宝箱")]+icons[1:], [dict(icons[0],count=2)]+icons[1:]):
+            rows,report=combine(bad)
+            self.assertFalse(report["complete"])
+            self.assertTrue(all(r["name"]==harvest.UNKNOWN for r in rows))
+
     def test_identical_log_names_and_stack_do_not_run_twice(self):
         rows,audit=self.combine({13:(True,3),15:(False,1)},[event("黄宝石",1),event("黄宝石",3)])
         self.assertEqual([(r["name"],r["count"],r["slot"],r["stacked"]) for r in rows],

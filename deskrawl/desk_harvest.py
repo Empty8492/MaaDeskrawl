@@ -242,7 +242,7 @@ def reconcile_log(before,after,reader,logs,*,raw_before,observed,evidence,audit=
     The log doesn't include slot numbers. A slot is attached only when its
     quantity and either an independent toast/icon or a unique log match agree.
     """
-    from .chest_log import read_batch
+    from .chest_log import read_batch, pickup_tail
     report={} if audit is None else audit
     delta=changes(before,after,reader)
     if not all((g:=vis.scan_grid(f,499,767)).count is not None and g.count==vis.counter(f,reader)
@@ -253,14 +253,30 @@ def reconcile_log(before,after,reader,logs,*,raw_before,observed,evidence,audit=
     # is invisible. Keep it as an unplaced gain; never invent a new sale slot.
     if not delta and not (allow_log_only and messages):
         return []
+    confirmed={}
+    if (not messages and len(delta)==5 and report.get("baseline") and
+            report.get("gaps")==len(logs)-1 and all(n in (1,None) for _,n in delta.values())):
+        tail=pickup_tail(logs,reader)
+        if tail:
+            icons=reconcile(before,after,reader,raw_before=raw_before,observed=observed,evidence=evidence)
+            def identities(rows):
+                return Counter((i["name"],i["color"],i["count"]) for i in rows)
+            # A partial match cannot explain a missed scroll. The log supplies
+            # the quantities, even if the stack badge alone was unreadable.
+            if ({i["slot"]-1 for i in icons}==set(delta)
+                    and all(i.get("recognition")=="获得提示及格位图标" for i in icons)
+                    and identities(icons)==identities(tail)):
+                messages=tail
+                confirmed={i["slot"]-1:i for i in icons}
+                report.update(complete=True,appended_rows=5,gaps=0,confirmed_by_icons=True)
     remaining=Counter()
     for row in messages:
         remaining[(row['name'],row['color'])]+=row['count']
     by_name=defaultdict(list)
     for identity in remaining:
         by_name[identity[0]].append(identity)
-    fixed={}
-    if remaining and len(delta)>1 and len(remaining)>1:
+    fixed={slot:(i["name"],i["color"]) for slot,i in confirmed.items()}
+    if not fixed and remaining and len(delta)>1 and len(remaining)>1:
         # Only use a retained banner's *icon association*. Its name/count is
         # never an additional record, and a stale toast cannot introduce loot.
         for item in reconcile(before,after,reader,raw_before=raw_before,observed=observed,evidence=evidence):
@@ -288,12 +304,14 @@ def reconcile_log(before,after,reader,logs,*,raw_before,observed,evidence,audit=
     rows=[]
     expected=Counter()
     for slot,ident in fixed.items():
-        n=delta[slot][1]
+        n=confirmed[slot]["count"] if confirmed else delta[slot][1]
         if type(n) is int:
             expected[ident]+=n
     # Conflicting quantities leave the entire identity's slot assignment pending.
     for slot,ident in sorted(fixed.items()):
         stacked,n=delta[slot]
+        if confirmed:
+            n=confirmed[slot]["count"]
         if type(n) is int and expected[ident]<=remaining[ident]:
             rows.append(row(*ident,n,slot+1,stacked,"新增日志与背包格对应"))
             accounted.add(slot)

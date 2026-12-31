@@ -204,6 +204,40 @@ class ReplayLogTests(TestCase):
         changed[5:12,98:101,1]+=22
         self.assertIsNone(log._new_rows(before,moved[:2]+(changed,)+moved[3:]))
 
+    def test_two_long_anchors_require_stable_tail_and_separate_icon_check(self):
+        rows=log._rows(self._native_crop([1,2,3,4,5,6,7]))
+        def dense(label):
+            r=rows[0].copy()
+            cv2.putText(r,label*7,(1,13),cv2.FONT_HERSHEY_SIMPLEX,.42,(35,215,236),1,cv2.LINE_AA)
+            return r
+        def shift(row):
+            return cv2.addWeighted(row,.83,np.concatenate((row[1:],row[-1:])),.17,0)
+        old=rows[:5]+(dense("ABCD"),dense("MXYZ"))
+        new=tuple(map(shift,old[-2:]))+rows[2:]
+        reader=Mock()
+        reader._ocr.return_value=[("获得[神话宝箱]",.99)]*5
+        with patch.object(log,"_rows",side_effect=lambda r:r):
+            self.assertEqual(log.read_batch([old,new,new],reader),[])
+            self.assertEqual(len(log.pickup_tail([old,new,new],reader)),5)
+            self.assertFalse(log.pickup_tail([old,new],reader))
+            self.assertFalse(log.pickup_tail([old,new,old],reader))
+            self.assertFalse(log.pickup_tail([old,(new[0],old[-1])+new[2:],new],reader))
+            repeated=(old[-1],)*7
+            duplicate=(new[1],)*2+new[2:]
+            self.assertFalse(log.pickup_tail([repeated,duplicate,duplicate],reader))
+            reader._ocr.return_value=[("获得[神话宝箱]x2",.99)]*5
+            self.assertFalse(log.pickup_tail([old,new,new],reader))
+
+    def test_borderline_prefix_only_for_icon_corroboration(self):
+        row=log._rows(self._native_crop([1]))[0]
+        row[1,9:71]=log.runreader._ROW_BACKGROUND
+        row[1,10:34:2,0]+=56
+        row[1,40,0]+=16
+        self.assertIsNone(log._item_line(row))
+        self.assertIsNotNone(log._item_line(row,check_icons=True))
+        row[1,41,0]+=16
+        self.assertIsNone(log._item_line(row,check_icons=True))
+
     def test_real_game_capture(self):
         folder=Path(__file__).resolve().parents[1]/"runtime/probe"
         paths=[folder/(n+".png") for n in ("presync","acquired")]

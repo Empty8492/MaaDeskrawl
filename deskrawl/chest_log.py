@@ -86,13 +86,13 @@ def _overlap(old,new):
                  if all(_same(a,b) for a,b in zip(old[-n:],new[:n]))),0)
 
 
-def _vertical_drift(a,b):
+def _vertical_drift(a,b,*,mean_limit=2.6):
     """Estimate the common subpixel scroll from the vertical text gradient."""
     if a.shape!=(18,297,3) or b.shape!=a.shape:
         return None
     source=a.astype(np.float32)
     delta=b.astype(np.float32)-source
-    if np.abs(delta).max()>34 or np.abs(delta).max(axis=2).mean()>2.6:
+    if np.abs(delta).max()>34 or np.abs(delta).max(axis=2).mean()>mean_limit:
         return None
     # Antialiasing redistributes ink vertically. A changed stroke need not
     # be bright, but leaves a local difference even after vertical averaging.
@@ -141,14 +141,20 @@ def _new_rows(old,new):
     return list(new[forward:])
 
 
-def _item_line(row):
+def _item_line(row,*,check_icons=False):
     line=logitems._item_line(row)
     if line is not None or row.shape!=(18,297,3):
         return line
     # This layout has a short coloured row between dark separators. Check
     # its unobstructed right edge and left prefix before masking the borders.
     delta=row.astype(np.int16)-runreader._ROW_BACKGROUND
-    background=np.abs(delta).max(axis=2)<=15
+    contrast=np.abs(delta).max(axis=2)
+    background=contrast<=15
+    # A single antialiased edge can be one level outside the fill tolerance.
+    # Do not mask any glyphs or relax the right/bottom occlusion checks.
+    prefix=contrast[1,9:71]
+    if check_icons and np.count_nonzero(prefix==16)==1:
+        background[1,9:71]=prefix<=16
     if not runreader._short_row_layout(delta,background):
         return None
     clean=np.empty_like(row)
@@ -180,10 +186,10 @@ def _check_orange_name(row, image, reader, value):
     return value
 
 
-def _read_appended(rows, reader, result, audit, index):
+def _read_appended(rows, reader, result, audit, index, *, check_icons=False):
     lines=[]
     for ordinal,row in enumerate(rows):
-        line=_item_line(row)
+        line=_item_line(row,check_icons=check_icons)
         if line is None:
             audit["unread_rows"]+=1
         else:
@@ -210,6 +216,33 @@ def _read_appended(rows, reader, result, audit, index):
             result.append(dict(name=name,count=count,color=color,quality=_GRADES.get(color,"品质待核"),
                                quality_source="日志文字颜色",quality_verified=False,source="游戏日志",
                                frame=index,row=ordinal))
+
+
+def pickup_tail(frames,reader):
+    """Candidate five-line pickup only. Requires independent slot and toast proof."""
+    if len(frames)<3:
+        return []
+    old,new=(_rows(f) for f in frames[:2])
+    if not old or not new or len(old)!=7 or len(new)!=7 or _overlap(new,old)>=2:
+        return []
+    # Five simultaneous gains retain just two anchors. Only accept distinct,
+    # long lines moving in the same direction, followed by a stable panel.
+    if cv2.absdiff(old[-2],old[-1]).max()<=60:
+        return []
+    offsets=[]
+    for a,b in zip(old[-2:],new[:2]):
+        ink=np.abs(a[2:15].astype(np.int16)-runreader._ROW_BACKGROUND).max(axis=2)>=50
+        v=_vertical_drift(a,b,mean_limit=3)
+        if ink.any(axis=0).sum()<150 or v is None or not .02<=v<=.10:
+            return []
+        offsets.append(v)
+    if abs(offsets[0]-offsets[1])>.012:
+        return []
+    if any(_overlap(new,_rows(f) or ())!=7 for f in frames[2:]):
+        return []
+    items=[]
+    _read_appended(new[2:],reader,items,dict(unread_rows=0),1,check_icons=True)
+    return items if len(items)==5 and all(i["count"]==1 for i in items) else []
 
 
 def read_batch(frames,reader,report=None):
