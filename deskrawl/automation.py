@@ -83,7 +83,14 @@ def normalized(raw):
 def config(folder):
     path=folder/"config.json"
     c=read(path)
-    if path.exists() and not c:raise ValueError("自动化设置不可读，暂停输入")
+    if not c and path.exists():
+        # A Windows reader may briefly lose access while another process
+        # replaces the file. Never substitute cached input permission.
+        for delay in (.01,.025,.05):
+            time.sleep(delay)
+            c=read(path)
+            if c:break
+        if not c:raise ValueError("自动化设置不可读，暂停输入")
     c["settings"]=normalized(c.get("settings",{}))
     for game in GAMES:
         c.setdefault(game,dict(enabled=False,paused=False,session=""))

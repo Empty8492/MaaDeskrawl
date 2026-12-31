@@ -19,6 +19,17 @@ class OperationTests(unittest.TestCase):
         with patch.object(api.time,'time',return_value=100):
             api.change(self.c,"start-both")
 
+    def test_concurrent_replace_reads_the_new_stop_and_never_stale_permission(self):
+        api.atomic(self.d/'config.json',self.c)
+        stopped=api.change(api.config(self.d),'stop-both')
+        with patch.object(api,'read',side_effect=[{},stopped]),patch.object(api.time,'sleep'):
+            current=api.config(self.d)
+        self.assertFalse(current['deskrawl']['enabled'])
+        self.assertFalse(current['tbh']['enabled'])
+        with patch.object(api,'read',return_value={}),patch.object(api.time,'sleep'):
+            with self.assertRaisesRegex(ValueError,'暂停输入'):
+                api.config(self.d)
+
     def test_immediate_and_independent_timers(self):
         self.assertEqual([due_at(self.c,g,{}) for g in api.GAMES],[100,100])
         self.c["settings"]["immediate"]=False

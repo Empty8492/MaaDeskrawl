@@ -85,9 +85,23 @@ def enter_numbered_page(w,frame,o):
 
 def deposit(w,frame):
     from .tbh_cube import result_box,recover_result
+    if w.s.get('pending'):
+        raise Blocked('上次操作待核，不能重新打开仓库或提交存仓')
     if result_box(frame):return recover_result(w,frame)
     o=V.bank(frame)
     if o is None:
+        if V.hero(frame) is None:
+            # Reading the final log folds the hero. Confirm the collapsed
+            # layout first, then recheck the toolbar on a fresh scheduler turn.
+            h,width=frame.shape[:2]
+            strip=(0,max(0,h-230),width,h)
+            if (not V.locate(frame,'panels-expand',strip,.97)
+                    or V.locate(frame,'panels-collapse',strip,.97)
+                    or V.locate(frame,'bank') or V.locate(frame,'cube-title')):
+                raise Blocked('未核实英雄面板收起状态，未操作仓库')
+            from .tbh_inventory import open_hero
+            open_hero(w.dev)
+            return False
         w.click_tpl('bankbutton',frame,lambda f:V.hero(f) is not None)
         return False
     if material_tab_selected(frame,o):

@@ -15,32 +15,70 @@ QUALITIES = ('普通','罕见','稀有','传奇','不朽','至宝','奥秘','超
 UNKNOWN = '待核'
 
 
-def read_quantity(tile, reader):
-    roi=tile[26:42,3:42].astype(np.int16)
-    mask=((roi.min(2)>=150)&(roi.max(2)-roi.min(2)<38)).astype(np.uint8)
-    _,_,stats,_=cv2.connectedComponentsWithStats(mask)
-    parts=[(x,y,x+w,y+h) for x,y,w,h,area in stats[1:]
-           if 7<=h<=14 and 2<=w<=24 and 12<=y+h<=15 and area>=7]
-    last=[p for p in parts if 34<=p[2]<=38]
-    if len(last)!=1:
-        # Pale pixel art (e.g. the celestial soul stone) can reach the
-        # counter corner. The scaled sprite repeats identical columns.
-        # A native digit raster interrupts those runs at the right edge.
-        if not last and not mask[2:15,34:38].any() and all(
-                np.array_equal(roi[3:15,c],roi[3:15,c+1]) for c in (29,30,32,34,35)):
-            return 1
-        return None if mask[10:15,30:38].sum()>2 else 1
-    x,y,r,b=last[0]
-    for a,c,d,e in sorted(parts,reverse=True):
-        if d<=x and x-d<=3 and abs(e-b)<=2:
-            x,y,b=a,min(y,c),max(b,e)
-    glyph=np.pad(mask[y:b,x:r]*255,((3,3),(4,4)))
-    votes=reader._ocr([cv2.resize(glyph,None,fx=z,fy=z) for z in (3,4)])
-    if len(votes)==2 and votes[0][0]==votes[1][0] and min(v[1] for v in votes)>=.91:
-        value=votes[0][0]
-        if re.fullmatch(r'[1-9]\d{0,6}',value):
-            return int(value)
+def _repeated_sprite_pixels(patch):
+    same_rows = np.all(patch[1:] == patch[:-1], axis=(1, 2))
+    same_columns = np.all(patch[:, 1:] == patch[:, :-1], axis=(0, 2))
+    return np.count_nonzero(same_rows) >= 6 and np.count_nonzero(same_columns) >= 5
+
+
+def _quantity_ocr(masks, reader, confidence, pattern):
+    images = []
+    for mask in masks:
+        glyph = np.pad(mask, ((3, 3), (4, 4)))
+        images.extend(cv2.resize(glyph, None, fx=scale, fy=scale) for scale in (3, 4))
+    votes = reader._ocr(images)
+    if len(votes) != len(images):
+        return None
+    value = votes[0][0]
+    if re.fullmatch(pattern, value) and all(text == value and score >= confidence for text, score in votes):
+        return int(value)
     return None
+
+
+def _retry_single_digit(roi, neutral, anchor, reader):
+    left, top, right, _ = anchor
+    if left < 29 or not 3 <= top <= 5 or right > 37:
+        return None
+    # The sprite must still be intact where a preceding digit would be drawn.
+    if not _repeated_sprite_pixels(roi[3:15, 19:27]):
+        return None
+
+    corner = roi[3:15, 28:37]
+    ink = neutral[3:15, 28:37]
+    if np.count_nonzero(ink >= 245) < 2 or _repeated_sprite_pixels(corner):
+        return None
+    # Keep the whole digit box, including faint strokes beyond the core mask.
+    binary = (ink >= 110).astype(np.uint8) * 255
+    gray = np.clip((ink - 85) * 3, 0, 255).astype(np.uint8)
+    return _quantity_ocr((binary, gray), reader, .97, r'[2-9]')
+
+
+def read_quantity(tile, reader):
+    roi = tile[26:42, 3:42].astype(np.int16)
+    minimum = roi.min(2)
+    neutral = np.where(roi.max(2) - minimum < 38, minimum, 0)
+    mask = (neutral >= 150).astype(np.uint8)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    parts = [(x, y, x + w, y + h) for x, y, w, h, area in stats[1:]
+             if 7 <= h <= 14 and 2 <= w <= 24 and 12 <= y + h <= 15 and area >= 7]
+    last = [p for p in parts if 34 <= p[2] <= 38]
+    if len(last) != 1:
+        if not last and not mask[2:15, 34:38].any():
+            # A native digit interrupts the pixel runs of the scaled item sprite.
+            same_columns = all(np.array_equal(roi[3:15, c], roi[3:15, c + 1])
+                               for c in (29, 30, 32, 34, 35))
+            pale_corner = neutral[3:15, 27:38].max() < 225
+            if same_columns or (pale_corner and _repeated_sprite_pixels(roi[3:15, 27:38])):
+                return 1
+        return None if mask[10:15, 30:38].sum() > 2 else 1
+    x, y, r, b = last[0]
+    for a, c, d, e in sorted(parts, reverse=True):
+        if d <= x and x - d <= 3 and abs(e - b) <= 2:
+            x, y, b = a, min(y, c), max(b, e)
+    value = _quantity_ocr((mask[y:b, x:r] * 255,), reader, .91, r'[1-9]\d{0,6}')
+    if value is not None:
+        return value
+    return _retry_single_digit(roi, neutral, last[0], reader)
 
 
 def same_art(a,b):

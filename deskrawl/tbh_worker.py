@@ -359,15 +359,29 @@ class TBHWorker:
         else:self.persist(previous_harvest=post_path,harvest_session=self.harvest_session,native_log_rows=[],review_cards=[])
 
     def reveal_log(self, frame):
-        """The hero bag covers RECORDS. Only fold the verified hero overlay."""
-        if records_panel(frame) or V.hero(frame) is None or V.bank(frame) is not None:
+        """Fold the hero panel, including a settled bank left open after a deposit."""
+        if records_panel(frame) or V.hero(frame) is None:
             return frame
+        bank=V.bank(frame)
+        def can_fold(im):
+            if V.hero(im) is None or V.bank(im)!=bank:return False
+            if bank is None:return True
+            # Never hide a transfer, a loaded cube or an unresolved dialog.
+            from .tbh_actions import deposit_direction
+            from .tbh_cube import result_box
+            if self.s.get('stage') not in ('idle','scan') or self.s.get('fill_sent') or self.s.get('result_next_stage'):
+                return False
+            pending=self.s.get('pending')
+            if pending and (pending.get('operation')!='开箱' or not pending.get('sent_at')):
+                return False
+            return (V.battle(im) and deposit_direction(im,bank)
+                    and not V.locate(im,'cube-title') and result_box(im) is None)
         h,w=frame.shape[:2]
         point=V.locate(frame,'panels-collapse',(0,h-230,w,h),.97)
         if not point or V.locate(frame,'panels-expand',(0,h-230,w,h),.97):
             return frame
-        self.dev.click(point,lambda f: V.hero(f) is not None and V.bank(f) is None
-                       and V.near(f,'panels-collapse',point,4,.97))
+        if bank is not None and not can_fold(frame):return frame
+        self.dev.click(point,lambda f: can_fold(f) and V.near(f,'panels-collapse',point,4,.97))
         frame=self.dev.frame()
         for _ in range(3):
             if V.hero(frame) is None or records_panel(frame):break
