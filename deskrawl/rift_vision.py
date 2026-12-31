@@ -13,6 +13,9 @@ from . import vision as vis
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "rift"
 RIFT = "神话裂隙 50 层"
+RUN_LIMIT = 15 * 60
+SINGLE_CLOCK = (665, 756, 90, 19)
+TOTAL_CLOCK = (670, 797, 81, 17)
 
 
 @lru_cache(maxsize=32)
@@ -82,10 +85,10 @@ def line(reader, im, box, kind="white"):
     if not crop.size:
         return "", 0.0
     b, g, r = cv2.split(crop)
-    if kind == "white":
-        mask = (np.minimum(np.minimum(b, g), r) > 145) & (
-            np.max(crop, axis=2) - np.min(crop, axis=2) < 65
-        )
+    if kind in ("white", "dim-white"):
+        min_light, max_chroma = (70, 30) if kind == "dim-white" else (146, 64)
+        light = crop.min(axis=2)
+        mask = (light >= min_light) & (crop.max(axis=2) - light <= max_chroma)
     elif kind == "green":
         mask = (
             (g > 100)
@@ -107,15 +110,38 @@ def line(reader, im, box, kind="white"):
     return unicodedata.normalize("NFKC", text).replace(" ", ""), confidence
 
 
-def clock(reader, im, box=(1755, 974, 65, 22)):
-    text, score = line(reader, im, box)
-    # Total time is shown in minutes even beyond 99:59. The battle
-    # countdown and single run retain their strict two-digit format.
-    pattern = r"(\d{1,6})[:：](\d{2})" if box == (670, 797, 81, 17) else r"(\d{1,2})[:：](\d{2})"
+def _clock_seconds(text, score, total=False):
+    pattern = r"(\d{1,6})[:：](\d{2})" if total else r"(\d{1,2})[:：](\d{2})"
     match = re.fullmatch(pattern, text)
     if match and score >= 0.84 and int(match[2]) < 60:
         return int(match[1]) * 60 + int(match[2])
     return None
+
+
+def _settlement_total(reader, im):
+    x, y, w, h = TOTAL_CLOCK
+    # The top rows of the old crop include the baseline of the 总耗时 label.
+    timer = (x, y + 3, w, h - 3)
+    crop = im[y + 3 : y + h, x : x + w]
+    if not crop.size:
+        return None, None
+    b, g, r = cv2.split(crop.astype(np.int16))
+    gold = (r > 100) & (g > 65) & (g - b > 20) & (r - b > 40)
+    if np.count_nonzero(gold) >= 6:
+        # A gold pickup toast can dim the leading glyph into a different digit.
+        # Recover neutral strokes, but require independent timing to use the reading.
+        return None, _clock_seconds(*line(reader, im, timer, "dim-white"), total=True)
+    text, score = line(reader, im, timer)
+    return (_clock_seconds(text, score, total=True) if score >= 0.92 else None), None
+
+
+def clock(reader, im, box=(1755, 974, 65, 22)):
+    if box == TOTAL_CLOCK:
+        return _settlement_total(reader, im)[0]
+    seconds = _clock_seconds(*line(reader, im, box))
+    if box == SINGLE_CLOCK and (seconds is None or not 0 < seconds <= RUN_LIMIT):
+        return None
+    return seconds
 
 
 def waves(im):
@@ -127,6 +153,20 @@ def waves(im):
     fraction = np.convolve(filled.astype(float), np.ones(12) / 12, "valid")
     active = np.where(fraction > 0.66)[0]
     return min(10, 1 + int((active[-1] + 6) * 10 / 227)) if len(active) else 1
+
+
+def login_bag(im):
+    """Standalone right panel after login. Never use its coordinates for sales."""
+    return (im.shape[:2] == vis.SHAPE and vis.near(im, "role", 1554, 322, 3, .94)
+            and vis.near(im, "bagfoot", 1695, 1009, 3, .94))
+
+
+def login_bag_view(im):
+    if not login_bag(im):
+        raise ValueError("未核实独立角色面板")
+    out = np.zeros_like(im)
+    out[19:, :1036] = im[:1049, 884:]
+    return out
 
 
 def skulls(reader, im):
@@ -145,14 +185,17 @@ def settlement(reader, im):
     if not win(im):
         return None
     n, sc = line(reader, im, (652, 623, 117, 31), "green")
+    total, occluded_total = _settlement_total(reader, im)
     return {
         "map": RIFT,
         "mode": "rift50",
         "tier": 50,
         "result": "通关",
         "wave": 10,
-        "duration": clock(reader, im, (665, 756, 90, 19)),
+        "duration": clock(reader, im, SINGLE_CLOCK),
         "cumulative": int(n) if sc >= 0.88 and n.isdigit() else None,
+        "total_seconds": total,
+        "occluded_total": occluded_total,
     }
 
 
@@ -178,6 +221,22 @@ def entry(im):
     }
 
 
+def arrival_walk(im):
+    """The far-left login camera has the memorial entirely off-screen."""
+    if (im.shape[:2] != vis.SHAPE or hud(im) or vis.overlay(im)
+            or vis.role(im) or login_bag(im)):
+        return None
+    if not (at(im, "arrival-awning", 715, 815, 3, .92)
+            and at(im, "arrival-smith", 954, 797, 3, .92)
+            and at(im, "arrival-chest", 1243, 900, 3, .92)):
+        return None
+    # Only the unobstructed strip of snow below the stalls is walkable.
+    snow = im[980:1002, 1540:1580]
+    if snow.min() > 120 and snow.std(axis=(0, 1)).max() < 15:
+        return 1560, 991
+    return None
+
+
 def statue(im):
     match = (locate(im, "statue", (150, 635, 1920, 1008), 0.86)
              or locate(im, "statue-edge", (1730, 715, 1920, 910), 0.91))
@@ -188,6 +247,7 @@ def statue(im):
     upper = locate(im, "statue-turn", (1260, 726, 1850, 860), .91)
     if upper:
         return upper[0],upper[1]+33
+    return at(im, "arrival-memorial", 1699, 765, 5, .92)
 
 
 def travel_warning(im):
@@ -277,6 +337,22 @@ def death_dialog(im, reader):
             ("town", ("返回城镇", "返回主城", "城镇", "回城")),
         ]
     }
+
+
+def tier50_label(im, reader, point):
+    x,y=point
+    text, score = line(reader, im, (x-35, y-12, 70, 24), "bright")
+    if text != "层级50" or score < .90:
+        return False
+    if score >= .93:
+        return True
+    # A fractional scroll blurs the prefix. Verify the numerals on three
+    # consecutive rows independently before accepting the middle one.
+    for delta, expected in ((-39, "49"), (0, "50"), (39, "51")):
+        digits, confidence = line(reader, im, (x+7, y+delta-12, 29, 24), "bright")
+        if digits != expected or confidence < .98:
+            return False
+    return True
 
 
 def list_bounds(im, reader, origin):

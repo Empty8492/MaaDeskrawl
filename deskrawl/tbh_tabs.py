@@ -9,10 +9,13 @@ def tabs(frame,o,reader=None):
     result=[]
     for k in range(8):
         x,y=V.offset(o,(45+45*k,366))
-        border=frame[y:y+10,x-20:x+20]
-        if border.shape!=(10,40,3):continue
+        # Hover highlights an inactive tab starting at y+7. Only the selected
+        # tab is raised (y+2) and extends below the separator at y+34.
+        border=frame[y:y+38,x-20:x+20]
+        if border.shape!=(38,40,3):continue
         b,g,r=cv2.split(border)
-        active=np.count_nonzero((r>176)&(g>85)&(g<200)&(b<87))>=35
+        gold=(r>176)&(g>85)&(g<200)&(b<87)
+        active=np.count_nonzero(gold[:6])>=35 and np.count_nonzero(gold[34:38])>=35
         tile=frame[y+10:y+29,x-18:x+19]
         if tile.shape!=(19,37,3):continue
         b,g,r=cv2.split(tile.astype(np.int16))
@@ -43,6 +46,21 @@ def tabs(frame,o,reader=None):
         if 1<=number<=128:result.append((number,(x,y+24),bool(active)))
     if len({n for n,_,_ in result})!=len(result):raise Blocked('仓页号码重叠，等待列表稳定')
     return result
+
+
+def material_tab_selected(frame,o):
+    """The green tab sits above the specialist categories, outside numbered storage."""
+    x,y=V.offset(o,(45,366))
+    if x<20 or y<0:
+        return False
+    for dy,minimum in ((0,120),(34,175)):
+        stripe=frame[y+dy:y+dy+6,x-20:x+20]
+        if stripe.shape!=(6,40,3):
+            return False
+        b,g,r=cv2.split(stripe.astype(np.int16))
+        if np.count_nonzero((g>100)&(g>=r+20)&(g>=b+3))<minimum:
+            return False
+    return True
 
 
 def page_id(f,o,reader=None):

@@ -164,16 +164,42 @@ def _extra_title_text(frame: np.ndarray, title: Point, digit: Point, white: bool
     return False
 
 
+def _under_banner(gray: np.ndarray, region: Rect) -> Point | None:
+    """At the upper map edge the World Map banner covers 8 title rows."""
+    left, top, _, _ = region
+    enemy = _find(gray, "detail_enemy", .95, (left, top + 60, left + 616, top + 92))
+    if enemy is None:
+        return None
+    x, y = _shift(enemy, (-3, -52))
+    if not (left + 252 <= x <= left + 601 and y == top + 16):
+        return None
+    if not _near(gray, "card_corner", .93, (x + 101, y - 9), (2, 2)):
+        return None
+    if not _near(gray, "world_map", .90, (left + 371, top - 12), (2, 2)):
+        return None
+    # Compare every row below the banner independently for the name and 4.
+    for name, dx, dy in (("gray_crown_name", 0, 0), ("stage_four", 82, 2)):
+        t = _template(name)
+        if t is None:
+            return None
+        patch = gray[y + 8:y + dy + t.shape[0], x + dx:x + dx + t.shape[1]]
+        ref = t[8 - dy:]
+        if patch.shape != ref.shape or cv2.matchTemplate(patch, ref, cv2.TM_CCOEFF_NORMED)[0, 0] < .97:
+            return None
+    return x, y
+
+
 def _gray4_title(frame: np.ndarray, gray: np.ndarray, region: Rect, *, hover: bool = False) -> Point | None:
     name, number, digit_offset, name_width = (
         ("hover_name", "hover_four", (85, 0), 76)
         if hover else ("gray_crown_name", "stage_four", (82, 2), 74)
     )
     title = _find(gray, name, 0.91, region)
-    if title is None:
-        return None
-    digit = _near(gray, number, 0.94, _shift(title, digit_offset), (9, 2))
-    if digit is None or _extra_title_text(frame, title, digit, hover):
+    digit = _near(gray, number, 0.94, _shift(title, digit_offset), (9, 2)) if title else None
+    if not hover and digit is None:
+        title = _under_banner(gray, region)
+        digit = _shift(title, digit_offset) if title else None
+    if title is None or digit is None or _extra_title_text(frame, title, digit, hover):
         return None
     start_x = title[0] + name_width
     if digit[0] > start_x:
@@ -197,7 +223,18 @@ def _hovering_gray4(frame: np.ndarray, gray: np.ndarray, region: Rect) -> bool:
 def _active_button(frame: np.ndarray, gray: np.ndarray, title: Point) -> Point | None:
     button = _near(gray, "go_label", 0.91, _shift(title, (23, 336)), (8, 7))
     if button is None:
-        return None
+        # Hover expands the label around its centre. Preserve the same click
+        # point across the preflight and the fresh, hovered-frame check.
+        ref = _template("go_label")
+        if ref is None:
+            return None
+        x, y = _shift(title, (23, 336))
+        big = cv2.resize(ref, None, fx=1.04, fy=1.04, interpolation=cv2.INTER_CUBIC)
+        patch = gray[y - 1:y - 1 + big.shape[0], x - 1:x - 1 + big.shape[1]]
+        if (patch.shape != big.shape or cv2.matchTemplate(patch, big, cv2.TM_CCOEFF_NORMED)[0, 0] < .94
+                or not _near(gray, "go_corner", .90, (x - 91, y - 8), (2, 2))):
+            return None
+        button = x, y
     corner = _near(gray, "go_corner", 0.84, _shift(button, (-89, -7)), (5, 4))
     if corner is None:
         return None
@@ -288,6 +325,11 @@ def analyze(frame: np.ndarray) -> MapObservation:
         result["hero4"] = avatar is not None
         if result["hero4"] or _visible_check(frame, point, visible_map):
             result["node"] = point
+            # A tooltip floats above the pin, even outside the map border.
+            # Only search the verified terrain pin's own caption rectangle.
+            if not result["hover4"]:
+                px,py=point
+                result["hover4"]=_hovering_gray4(frame,gray,(px-59,py-155,px+61,py-116))
     else:
         x, y = point
         left, top, right, bottom = visible_map

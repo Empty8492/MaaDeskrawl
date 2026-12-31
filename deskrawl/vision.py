@@ -27,7 +27,20 @@ def near(frame,name,x,y,tol=4,threshold=.88):
     return locate(frame,name,(x-tol,y-tol,x+w+tol,y+h+tol))[0]>=threshold
 
 def valid(frame):
-    return frame.shape[:2]==SHAPE and near(frame,'hud',1632,1012,5,.69)
+    if frame.shape[:2]!=SHAPE:
+        return False
+    if near(frame,'hud',1632,1012,5,.69):
+        return True
+    # 1.3 inserted a shield before the map. Require both the shield and
+    # the remaining original controls at their new offset.
+    # The lava can flash through transparent gaps between buttons.
+    # Compare only the opaque interiors at opposite ends of the bar.
+    shield=template('hud-shield')[4:27,4:-4]
+    helm=template('hud')[5:43,8:34]
+    return bool(cv2.matchTemplate(frame[1022:1050,1826:1856],shield,
+                                  cv2.TM_CCOEFF_NORMED).max()>=.97 and
+                cv2.matchTemplate(frame[1013:1057,1633:1670],helm,
+                                  cv2.TM_CCOEFF_NORMED).max()>=.80)
 
 def role(frame):
     return near(frame,'role',671,341,4,.87) and near(frame,'bagfoot',812,1028,5,.74)

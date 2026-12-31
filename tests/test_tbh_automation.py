@@ -23,7 +23,7 @@ class AutomationTests(TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dev=Mock()
         self.events=Mock()
-        self.w=TBHWorker(self.dev,self.events,Path(self.tmp.name))
+        self.w=TBHWorker(self.dev,self.events,Path(self.tmp.name)/'tbh')
         self.frame=np.zeros((1115,1212,3),np.uint8)
         self.dev.frame.return_value=self.frame
 
@@ -36,7 +36,7 @@ class AutomationTests(TestCase):
         self.w.intent('进场',self.frame,target='plague20')
         self.w.s['pending']['when']=0
         self.w.persist()
-        reopened=TBHWorker(self.dev,self.events,Path(self.tmp.name))
+        reopened=TBHWorker(self.dev,self.events,self.w.path)
         reopened.act()
         self.assertTrue(reopened.hold)
         self.dev.key.assert_not_called()
@@ -45,7 +45,7 @@ class AutomationTests(TestCase):
     def test_fallback_persists_across_restart(self):
         self.w.persist(configured='plague20',actual='plague20')
         self.w.fallback('不足')
-        reopened=TBHWorker(self.dev,self.events,Path(self.tmp.name))
+        reopened=TBHWorker(self.dev,self.events,self.w.path)
         self.assertEqual(reopened.s['target'],'torment39')
         self.assertGreater(reopened.priority(),0)
         self.assertFalse(self.dev.key.called)
@@ -129,7 +129,7 @@ class AutomationTests(TestCase):
             def hover(self,point):pass
             i=4
             def scroll(self,p,steps):
-                assert p==(637,688)
+                assert p==(656,691)
                 self.i=max(0,min(4,self.i-round(steps/4)))
             def frame(self):
                 frame=np.zeros((850,810,3),np.uint8)
@@ -142,6 +142,86 @@ class AutomationTests(TestCase):
         counted=scan_bag(d)
         self.assertEqual((len(counted),sum(counted)),(104,15))
         self.assertEqual(d.i,0)
+
+    def test_dropped_scroll_does_not_append_duplicate_rows_or_restart_pickup(self):
+        from deskrawl.tbh_inventory import scan_bag
+        from deskrawl.tbh_vision import template
+        from unittest.mock import patch
+        class Device:
+            page=0
+            moves=0
+            def hover(self,point):pass
+            def scroll(self,point,steps):
+                self.moves+=1
+                if self.moves in (4,8):return
+                self.page=0 if steps>0 else min(4,self.page+1)
+            def frame(self):
+                im=np.zeros((850,810,3),np.uint8)
+                for name,x,y in [('hero',575,315),('bagtab',426,724),('bag-end',744,680)]:
+                    if name=='bag-end' and self.page!=4:continue
+                    t=template(name)
+                    im[y:y+t.shape[0],x:x+t.shape[1]]=t
+                x=434+self.page*50
+                im[574:609,x+5:x+40]=210
+                return im
+        d=Device()
+        with patch('deskrawl.tbh_inventory.time.sleep'):
+            actual=scan_bag(d)
+        self.assertEqual([i for i,taken in enumerate(actual) if taken],[0,22,44,66,88])
+        self.assertEqual((len(actual),d.page),(104,0))
+
+    def test_scroll_retry_targets_slot_interiors_and_never_clicks(self):
+        from deskrawl.tbh_inventory import scan_bag, ScanDrift
+        from deskrawl.tbh_vision import template
+        for name,x,y in [('hero',575,315),('bagtab',426,724)]:
+            t=template(name)
+            self.frame[y:y+t.shape[0],x:x+t.shape[1]]=t
+        # Same occupied page on both attempts cannot be counted twice.
+        self.frame[574:613,439:478]=200
+        self.dev.frame.return_value=self.frame
+        with self.assertRaisesRegex(ScanDrift,'上一屏'):
+            scan_bag(self.dev)
+        points=[call.args[0] for call in self.dev.scroll.call_args_list]
+        self.assertEqual(len(set(points)),3)
+        for x,y in points:
+            self.assertIn((x-434)%50,range(17,28))
+            self.assertIn((y-569)%50,range(17,28))
+        self.dev.key.assert_not_called()
+        self.dev.click.assert_not_called()
+
+    def test_static_tooltip_cannot_become_a_stable_bag_page(self):
+        from deskrawl.tbh_inventory import settled_view, ScanDrift
+        from deskrawl.tbh_vision import template
+        from unittest.mock import patch
+        for name,x,y in [('hero',575,315),('bagtab',426,724)]:
+            t=template(name)
+            self.frame[y:y+t.shape[0],x:x+t.shape[1]]=t
+        self.frame[507:691,590:790]=6
+        self.frame[570:573,590:790]=199
+        self.dev.frame.return_value=self.frame
+        with patch("deskrawl.tbh_inventory.time.sleep"), self.assertRaises(ScanDrift):
+            settled_view(self.dev,(0,0))
+        self.dev.key.assert_not_called()
+        self.dev.click.assert_not_called()
+
+    def test_scroll_waits_for_uncovered_stable_bag_without_replaying_input(self):
+        from deskrawl.tbh_inventory import settled_view, ScanDrift
+        from deskrawl.tbh_vision import template
+        for name,x,y in [('hero',575,315),('bagtab',426,724)]:
+            t=template(name)
+            self.frame[y:y+t.shape[0],x:x+t.shape[1]]=t
+        covered=self.frame.copy()
+        covered[716:775,410:561]=0
+        self.dev.frame.side_effect=[covered]*3+[self.frame]*2
+        _,cells,_=settled_view(self.dev,(0,0))
+        self.assertEqual(sum(cells),0)
+        self.dev.hover.assert_called_once_with((606,332))
+        self.dev.frame.side_effect=[covered]*6
+        with self.assertRaises(ScanDrift):
+            settled_view(self.dev,(0,0))
+        self.dev.key.assert_not_called()
+        self.dev.click.assert_not_called()
+        self.dev.scroll.assert_not_called()
 
     def test_start_on_blocked_expansion_cell_is_rejected(self):
         from deskrawl.tbh_inventory import scan_bag
@@ -240,6 +320,8 @@ class AutomationTests(TestCase):
 
     @local_replay("tbh-cube", "tbh-cube-stockscope")
     def test_corrosion_replays_only_bag_scope_and_commits_one_operation(self):
+        from deskrawl.automation import save_settings
+        save_settings(self.w.path.parent, {'tbh_auto_corrode':True})
         from deskrawl import tbh_vision as v,tbh_cube as cube
         from unittest.mock import patch
         fixture=Path(__file__).parent/'fixtures'/'tbh_v2'

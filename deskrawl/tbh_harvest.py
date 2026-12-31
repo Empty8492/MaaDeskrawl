@@ -9,7 +9,7 @@ import numpy as np
 
 from .device import Blocked
 from . import tbh_vision as V
-from .tbh_inventory import wheel
+from .tbh_inventory import BAG_SCROLL, wheel
 
 QUALITIES = ('普通','罕见','稀有','传奇','不朽','至宝','奥秘','超凡','天界','神圣','宇宙')
 UNKNOWN = '待核'
@@ -225,7 +225,7 @@ def inspect_rows(w,post,results):
             i=row['slot']-1
             page_now=i//21
             if page_now!=page:
-                wheel(w.dev,V.offset(o,(637,688)),-4*(page_now-page),o)
+                wheel(w.dev,V.offset(o,BAG_SCROLL),-4*(page_now-page),o)
                 page=page_now
             f=w.dev.frame()
             if V.hero(f)!=o:break
@@ -266,7 +266,7 @@ def inspect_rows(w,post,results):
         return results
     finally:
         if page and w.dev.front():
-            try:wheel(w.dev,V.offset(o,(637,688)),22,o)
+            try:wheel(w.dev,V.offset(o,BAG_SCROLL),22,o)
             except Blocked:pass
     return results
 

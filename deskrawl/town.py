@@ -43,8 +43,39 @@ def roof(frame):
         # The camera pans after the hero walks to the grocer. The roof and
         # surrounding snow are independently checked before a chest hover.
         match,p=vis.locate(frame,'shop-roof',(850,733,1390,839))
-        if match<.87 or p is None:return None
+        if match<.80 or p is None:
+            # On the route from the login spawn the vault is viewed head-on.
+            # Require the matching chest as well as the roof at this angle.
+            if (vis.near(frame,'arrival-roof',923,777,4,.91)
+                    and vis.near(frame,'arrival-vault',942,902,4,.91)
+                    and (frame[969:997,875:1094,0]>150).mean()>.65):
+                return (975,927)
+            return None
         x,y=p[0]-32,p[1]+114
+        if match<.87:
+            # The walking camera can change the roof's subpixel alignment.
+            # Require the chest to be independently visible at its exact offset.
+            h,w=vis.template('merchant-chest').shape[:2]
+            l,t=x-w//2,y-h//2
+            score,point=vis.locate(frame,'merchant-chest',(l-3,t-3,l+w+3,t+h+3))
+            chest_ok=score>=.84 and point and max(abs(point[0]-x),abs(point[1]-y))<=3
+            # Hover lights the lid and overlays part of the chest. Only its
+            # anchored storage tooltip can substitute for the unlit artwork.
+            if not chest_ok and not chest_hover(frame,(x+3,y+25)):
+                # The player stands over the left side of the chest after
+                # storage. Confirm the exposed right edge and roof together.
+                ref=vis.template('merchant-chest')[:,2*w//3:]
+                edge=frame[t:t+h,l+2*w//3:l+w]
+                roof_ref=vis.template('shop-roof')
+                rh,rw=roof_ref.shape[:2]
+                rl,rt=p[0]-rw//2,p[1]-rh//2
+                actual=frame[rt:rt+rh,rl:rl+rw]
+                def similar(a,b,minimum):
+                    if a.shape!=b.shape:return False
+                    smooth=lambda im:cv2.GaussianBlur(im,(5,5),0)
+                    return cv2.matchTemplate(smooth(a),smooth(b),cv2.TM_CCOEFF_NORMED)[0,0]>=minimum
+                if not similar(actual,roof_ref,.91) or not similar(edge,ref,.925):
+                    return None
         if (frame[y+67:y+99,x-100:x+131,0]>150).mean()<.45:return None
         return x+3,y+25
     x,y=center
@@ -197,7 +228,11 @@ class Town:
         pause(.28)
         f=self.app.frame()
         if not chest_hover(f,point):return self.wait_state("尚未出现储物箱悬停文字")
-        self.dev.click(point,lambda view:roof(view) is not None and chest_hover(view,point))
+        def still_chest(view):
+            now=roof(view)
+            return (now is not None and max(abs(a-b) for a,b in zip(now,point))<=3
+                    and chest_hover(view,point) and not vis.overlay(view))
+        self.dev.click(point,still_chest)
         pause(.7)
         f=self.app.frame()
         if right_panel(f) and self.dev.owns(PARK):
@@ -354,7 +389,7 @@ class Town:
         def intended(view):
             hovered=analyze(view)
             return hovered['inferno'] and hovered['hover4'] and vis.locate(
-                view,'nodehover',(max(529,pos[0]-200),max(368,pos[1]-218),
+                view,'nodehover',(max(0,pos[0]-200),max(0,pos[1]-218),
                                   min(1386,pos[0]+200),min(966,pos[1]+205)))[0]>.82
         if not intended(self.app.frame()):return self.wait_state('灰 4 悬停标题未核实')
         self.dev.click(pos,intended)

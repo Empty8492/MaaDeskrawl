@@ -1,12 +1,19 @@
 .game {
   position: relative;
   min-width: 0;
+  isolation: isolate;
+  container-type: inline-size;
   transition:
-    border-color 0.16s,
-    background 0.16s;
+    border-color var(--duration),
+    box-shadow var(--duration),
+    transform var(--duration) var(--ease-out);
 }
-.game:hover {
-  border-color: #535763;
+.game:has(.game-hit:hover),
+.game:has(.game-hit:focus-visible) {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  box-shadow:
+    0 9px 26px #123d4612,
+    0 2px 6px #10273309;
 }
 .game-hit {
   position: absolute;
@@ -21,74 +28,104 @@
 .game .game-more {
   z-index: 3;
 }
-.game .official-banner.deskrawl {
-  aspect-ratio: 967 / 317;
-}
-.game .official-banner.tbh {
-  aspect-ratio: 968 / 314;
-}
 .landscape.official-banner {
   width: 100%;
   min-height: 0;
-  max-height: none;
   display: grid;
   place-items: center;
-  background: #17171a;
-  border-radius: 0;
+  position: relative;
+  isolation: isolate;
+  background: #19171a;
 }
-.landscape.official-banner::before,
-.landscape.official-banner::after {
-  content: none;
+.landscape.official-banner::before {
+  content: '';
+  position: absolute;
+  inset: -40px;
+  z-index: -1;
+  background: var(--banner-art) center/cover;
+  filter: blur(25px) brightness(0.66);
 }
 .official-banner img {
   display: block;
   width: 100%;
   height: 100%;
+  min-height: 0;
   object-fit: contain;
 }
+.game .official-banner {
+  aspect-ratio: 967/317;
+  max-height: 210px;
+}
 .game-description {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
+  display: flex;
   gap: 10px;
-  padding: 12px 16px 8px;
+  align-items: center;
+  padding: 10px 16px 10px 18px;
 }
 .game-description .level {
+  font-weight: 600;
+  flex: 1;
   min-width: 0;
-  font-size: 13px;
 }
 .game-description .level span {
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.game-description > svg {
-  color: var(--muted);
+.game-description .status {
+  order: -1;
 }
-.game:hover .game-description > svg {
-  color: var(--accent);
-}
-.game .game-metrics {
-  padding: 10px 17px 14px;
+.game-description .game-more {
+  margin-left: 1px;
 }
 .game-countdown {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 17px;
-  background: #181a1f;
-  border-top: 1px solid var(--line);
+  gap: 5px;
+  white-space: nowrap;
   color: var(--muted);
   font-size: 12px;
 }
-.game-countdown span {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
 .game-countdown strong {
-  color: var(--text);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.game-countdown svg {
+  color: var(--dim);
+}
+@container (max-width:446px) {
+  .game-description {
+    gap: 7px;
+    padding: 9px 12px;
+  }
+  .game-description .level svg {
+    display: none;
+  }
+  .game-countdown > span {
+    position: absolute;
+    clip-path: inset(50%);
+    height: 1px;
+    width: 1px;
+    overflow: hidden;
+  }
+}
+@container (max-width:355px) {
+  .game-description {
+    padding-inline: 8px;
+    gap: 6px;
+  }
+  .game-description .status {
+    padding: 2px 5px;
+    font-size: 11px;
+  }
+  .game-description .status > svg {
+    display: none;
+  }
+  .game-countdown strong {
+    font-size: 12.5px;
+  }
 }
 .overview-control,
 .overview-control-summary,
@@ -104,24 +141,48 @@
   gap: 10px;
 }
 .overview-control {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   justify-content: space-between;
   min-width: 0;
   gap: 12px;
-  padding: 10px 16px;
-  background: var(--panel);
+  padding: 9px 13px 9px 16px;
+  background: linear-gradient(102deg, color-mix(in srgb, var(--tint) 62%, var(--panel)), var(--panel) 63%);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 14px;
+}
+.overview-control::before {
+  position: absolute;
+  inset: 0 42% 0 16%;
+  z-index: -1;
+  content: '';
+  background: radial-gradient(circle, var(--accent) 0.9px, transparent 1.1px) 0 0 / 8px 8px;
+  mask-image: linear-gradient(105deg, transparent 12%, black 50%, transparent 90%);
+  opacity: 0.16;
 }
 .overview-control-summary > svg {
   color: var(--accent);
+  height: 22px;
+  width: 22px;
 }
 .overview-control-summary strong {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
 }
 .overview-control-summary span {
   color: var(--muted);
   font-size: 12px;
+  border-inline-start: 1px solid var(--input-border);
+  padding-left: 10px;
+}
+.overview-control .control-actions {
+  gap: 8px;
+}
+.overview-control .control-actions > button:first-child {
+  background: transparent;
+  border: 0;
 }
 .control-actions {
   flex-wrap: wrap;
@@ -134,7 +195,7 @@
 }
 .game-hub {
   display: grid;
-  gap: 16px;
+  gap: var(--gutter);
   --game-accent: var(--accent);
 }
 .game-hub.tbh {
@@ -146,21 +207,49 @@
 }
 .hub-main {
   overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1.07fr) minmax(398px, 1fr);
+  grid-template-rows: 1fr auto;
 }
 .hub-main .official-banner {
-  display: flex;
-  justify-content: center;
-  background: #17171b;
-  border-bottom: 1px solid var(--line);
+  grid-area: 1/1/3/2;
+  align-self: stretch;
+  min-height: 145px;
 }
 .hub-main .official-banner img {
-  width: min(100%, 712px);
-  height: auto;
+  aspect-ratio: 967/317;
+  max-height: 239px;
 }
 .hub-control-body {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  padding: 18px 20px;
+  gap: 16px;
+  min-width: 0;
+}
+.hub-main .hub-action-group {
   justify-content: space-between;
-  padding: 16px 20px;
-  flex-wrap: wrap;
+}
+.hub-main .hub-control-body:has(+ .hub-detail) {
+  padding-bottom: 10px;
+}
+.hub-main .hub-game-status div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.hub-main .hub-game-status h2 {
+  font-size: 17px;
+}
+.hub-main .status {
+  order: 2;
+  margin-left: auto;
+}
+.hub-game-status p {
+  margin-top: 5px;
+}
+.hub-main .hub-detail {
+  font-size: 12px;
 }
 .hub-game-status {
   gap: 12px;
@@ -202,8 +291,8 @@
   min-height: 36px;
   color: var(--text);
   border-radius: 8px;
-  border: 1px solid #444851;
-  background: var(--raised);
+  border: 1px solid var(--input-border);
+  background: var(--panel);
 }
 .mode-select select:focus-visible,
 .automation-option select:focus-visible,
@@ -214,13 +303,20 @@
 .hub-live-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: 4px 8px;
+  padding: 12px 6px;
+}
+.game-hub.tbh .hub-main .hub-stat:last-child dd {
+  font-size: clamp(14px, 1.36vw, 20px);
+  text-wrap: balance;
+  line-height: 1.45;
 }
 .hub-main .hub-live-stats {
+  grid-column: 1/-1;
+  background: color-mix(in srgb, var(--panel) 76%, var(--raised));
   border-top: 1px solid var(--line);
 }
 .hub-stat {
-  padding: 12px 12px;
+  padding: 0 15px;
   min-width: 0;
 }
 .hub-stat + .hub-stat {
@@ -237,19 +333,65 @@
   color: var(--game-accent);
 }
 .hub-stat dd {
-  font: 600 clamp(16px, 1.75vw, 25px) / 1.35 var(--display);
+  font: 640 clamp(17px, 1.65vw, 24px)/1.3 var(--display);
+  letter-spacing: -0.02em;
   margin-top: 6px;
   overflow-wrap: anywhere;
 }
+.hub-stat dd number-flow-react {
+  vertical-align: middle;
+}
 .hub-stat dd small {
-  display: block;
+  display: inline-block;
+  white-space: nowrap;
+  margin-inline-start: 6px;
   color: var(--muted);
-  font: 400 12px / 1.55 var(--font);
+  font: 450 12px/1.55 var(--font);
+  letter-spacing: 0;
 }
 .hub-bottom {
   display: grid;
   gap: 16px;
   grid-template-columns: minmax(0, 2.2fr) minmax(220px, 1fr);
+}
+.hub-events .hub-section-title h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hub-events .hub-section-title h2 svg {
+  color: var(--accent);
+}
+.hub-bottom:has(.loot-preview) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+}
+.hub-bottom:has(.loot-preview) .hub-links {
+  grid-column: 1/-1;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding-block: 10px;
+}
+.hub-bottom:has(.loot-preview) .hub-links h2 {
+  margin: 0;
+  flex: none;
+  padding-right: 8px;
+  font-size: 14px;
+}
+.hub-bottom:has(.loot-preview) .hub-links button {
+  border: 0;
+  background: var(--raised);
+  border-radius: 9px;
+  max-width: 260px;
+  min-height: 36px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.hub-bottom:has(.loot-preview) .hub-links button:hover {
+  background: var(--tint);
+}
+.hub-bottom .loot-recent-list button {
+  min-height: 55px;
 }
 .hub-events,
 .hub-links {
@@ -270,7 +412,7 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
-  padding: 10px 2px;
+  padding: 7px 2px;
 }
 .hub-event-list li + li {
   border-top: 1px solid var(--line);
@@ -280,8 +422,12 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.hub-event-list p span {
+.hub-event-list p strong {
+  font-weight: 610;
   font-size: 13px;
+}
+.hub-event-list p span {
+  font-size: 12.5px;
   color: var(--muted);
 }
 .hub-event-list time {
@@ -289,15 +435,67 @@
   color: var(--muted);
 }
 .hub-event-icon {
-  padding: 8px;
+  padding: 6px;
   display: grid;
   place-items: center;
-  border-radius: 8px;
-  background: var(--raised);
+  border-radius: 10px;
+  background: var(--tint);
   color: var(--game-accent);
 }
 .hub-links h2 {
   margin-bottom: 9px;
+}
+.hub-chests {
+  padding: 14px 16px;
+  min-width: 0;
+}
+.hub-chests h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hub-chests h2 svg {
+  color: var(--game-accent);
+}
+.hub-chests p,
+.hub-chest-progress {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.hub-chest-progress {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.hub-chest-progress strong {
+  color: var(--text);
+}
+.hub-chest-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(88px, 100%), 1fr));
+  gap: 8px 12px;
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+}
+.hub-chest-counts > div {
+  min-width: 0;
+}
+.hub-chest-counts > div + div {
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--line);
+}
+.hub-chest-counts dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.hub-chest-counts dd {
+  color: var(--text);
+  font: 600 18px / 1.4 var(--display);
 }
 .hub-links button {
   width: 100%;
@@ -328,7 +526,7 @@
   min-inline-size: 0;
 }
 .automation-group {
-  padding: 16px 16px 4px;
+  padding: 19px 20px 7px;
   min-width: 0;
 }
 .automation-group:last-child {
@@ -338,11 +536,18 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  margin-bottom: 12px;
+  margin-bottom: 16px;
+}
+.automation-group-title h2 {
+  margin-bottom: 3px;
 }
 .automation-group-title svg {
   color: var(--accent);
-  margin-top: 2px;
+  padding: 9px;
+  width: 38px;
+  height: 38px;
+  background: var(--tint);
+  border-radius: 11px;
 }
 .automation-group-title p,
 .automation-save p {
@@ -354,11 +559,14 @@
   justify-content: space-between;
   gap: 12px;
   align-items: center;
-  min-height: 56px;
+  min-height: 60px;
   padding: 8px 0;
   border-top: 1px solid var(--line);
 }
-.automation-option > div small {
+.automation-option > .switch {
+  flex-shrink: 0;
+}
+.automation-option > :is(div, .setting-label) small {
   display: block;
 }
 .automation-option small {
@@ -371,14 +579,16 @@
   gap: 6px;
 }
 .number-setting input {
-  width: 80px;
+  width: 76px;
+  text-align: center;
+  font-weight: 610;
 }
 [data-sonner-toast] button[data-button='true'] {
-  color: #f9f9fb !important;
-  background: #35463d !important;
+  color: var(--on-action) !important;
+  background: var(--action) !important;
 }
 [data-sonner-toast] button[data-button='true']:hover {
-  background: #40544a !important;
+  background: color-mix(in srgb, var(--action) 92%, black) !important;
 }
 .automation-save {
   justify-content: space-between;
@@ -392,7 +602,51 @@
     justify-content: flex-start;
   }
 }
-@media (max-width: 710px) {
+@media (max-width: 900px) {
+  .hub-bottom:has(.loot-preview) {
+    grid-template-columns: 1fr;
+  }
+  .hub-bottom:has(.loot-preview) .hub-links {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .hub-bottom:has(.loot-preview) .hub-links button {
+    flex: 1 1 123px;
+  }
+  .hub-bottom .loot-recent-list button {
+    min-height: 45px;
+  }
+}
+@media (max-width: 850px) {
+  .hub-main {
+    display: block;
+  }
+  .hub-main .official-banner {
+    min-height: 0;
+  }
+  .hub-main .official-banner img {
+    aspect-ratio: auto;
+    height: min(154px, 30vw);
+  }
+  .hub-control-body {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .hub-game-status {
+    flex-wrap: wrap;
+  }
+  .hub-stat {
+    padding-inline: 9px;
+  }
+}
+@media (max-width: 780px) {
+  .hub-bottom:has(.loot-preview) .hub-links h2 {
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 650px) {
   .overview-control {
     align-items: flex-start;
     flex-direction: column;
@@ -411,6 +665,10 @@
   }
   .hub-stat:nth-child(n + 3) {
     border-top: 1px solid var(--line);
+    padding-top: 10px;
+  }
+  .hub-stat:nth-child(-n + 2) {
+    padding-bottom: 10px;
   }
   .hub-control-body {
     padding: 12px;
@@ -420,10 +678,7 @@
     justify-content: flex-start;
     width: 100%;
   }
-  .game-description {
-    gap: 5px;
-    padding-inline: 10px;
-  }
+
   .hub-event-list time {
     min-width: auto;
   }

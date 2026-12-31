@@ -88,6 +88,7 @@ class FocusTests(unittest.TestCase):
         self.stamp=100
         self.pos=(20,10)
         self.user=Mock()
+        self.user.FindWindowExW.return_value=0
         self.user.GetForegroundWindow.side_effect=lambda:self.fg
         self.user.SetForegroundWindow.side_effect=self.set_fg
         self.user.IsWindow.return_value=True
@@ -151,8 +152,7 @@ class FocusTests(unittest.TestCase):
     def test_denied_foreground_is_no_dispatch_not_hold(self):
         self.user.SetForegroundWindow.side_effect=None
         self.b.begin([11,22],self.cfg)
-        with patch.object(self.b,"_panel_focus"):
-            with self.assertRaises(focus.FocusUnavailable):self.b.take(self.games[0])
+        with self.assertRaises(focus.FocusUnavailable):self.b.take(self.games[0])
         self.assertIsNone(self.b.owner)
         self.assertFalse(self.b.finish())
         self.assertEqual(self.fg,77)

@@ -1,11 +1,12 @@
 """Resolve newly acquired gear at the town merchant before entering storage."""
 from __future__ import annotations
+from contextlib import nullcontext
 import json
 import time
 import cv2
 import numpy as np
 
-from . import vision as vis
+from . import daily_chests, vision as vis
 from .device import DATA, Blocked, save, wt, ct, USER
 from .farm import stamp, pause, write_atomic
 from .itemcheck import Card, point, icon, same_icon, inspect, origin, CHESTS, previous_intact
@@ -67,6 +68,16 @@ def grid(app,f):
         raise Blocked('未能确认背包网格及容量')
     return g
 
+def _verified_card(app,frame,slot):
+    if not _job_drop(app,slot):
+        return inspect(frame,slot,app.reader)
+    card=inspect(frame,slot,app.reader,warehouse_drop=True)
+    if card.decision!="可出售":
+        from .chest_offer import inspect as read_offer
+        return read_offer(frame,slot,app.reader) or card
+    return card
+
+
 def read_slot(app,slot,f,in_shop=False,shifted=False):
     moved=in_shop or shifted
     transform=normalized if in_shop else translated
@@ -82,7 +93,7 @@ def read_slot(app,slot,f,in_shop=False,shifted=False):
     pause(.32)
     view=app.frame()
     actual=transform(view) if moved else view
-    card=inspect(actual,slot,app.reader)
+    card=_verified_card(app,actual,slot)
     if not in_shop and not card.inside:
         from .stash_policy import read_stash_card,stash_category
         proof=read_stash_card(actual,slot,app.reader)
@@ -93,12 +104,28 @@ def read_slot(app,slot,f,in_shop=False,shifted=False):
     save(app.evidence/f"review-{app.session.get('batch',0)}-{slot+1}-{label}.png",
          view[max(0,y-800):y+19,x-194:x+194])
     key=app.session.get('new_slots',{}).get(str(slot),'')
-    if '-opened-' in key:
+    if '-opened-' in key and not _job_drop(app,slot):
         source=next((chest for chest in app.session.get('opened',[]) if chest['key']==key),{})
         hits=[i for i in source.get('items',[]) if i.get('name')==card.name and i.get('count')==1]
         if len(hits)!=1:
             return Card(card.name,card.quality,'保留','与开箱横幅未能唯一对应')
     return card
+
+def _job_drop(app,slot):
+    s=app.session
+    job=s.get('chest_job') or {}
+    source=job.get("drops",{}).get(str(slot))
+    return bool(s.get("stage")=="warehouse_chests" and job.get("active")
+                and source and source==s.get("new_slots",{}).get(str(slot))
+                and source.startswith(s.get("id","")+"-opened-"))
+
+
+def saleable_drop(card,action):
+    from .itemcheck import PARTS,GRADE,protected_equipment
+    return (card.action==action and card.decision=="可出售" and card.price>0
+            and card.quality[:2] in GRADE and card.quality[2:] in PARTS and not card.inside
+            and not protected_equipment(card.name,card.quality,warehouse_drop=True))
+
 
 def right_once(app,slot,card,operation,context,*,shifted=False):
     """The only right mouse input. A prior intent is never replayed."""
@@ -107,8 +134,12 @@ def right_once(app,slot,card,operation,context,*,shifted=False):
     if operation=='开箱':
         if card.name not in CHESTS or card.action!='使用' or not card.inside or card.price:
             raise Blocked('只允许本趟普通免费箱')
+        if not daily_chests.enabled():
+            raise Blocked('宝箱自动开启已关闭')
     elif operation=='出售':
-        if not single_legendary(card,'出售'):
+        if app.session.get("stage")=="warehouse_chests":
+            raise Blocked("仓库整理仅允许按商店筛选一键出售，普通传奇交给分解面板")
+        elif not single_legendary(card,'出售'):
             raise Blocked('逐件售出仅允许未锁定的普通角色传奇')
     else:raise ValueError(operation)
     sale=operation=='出售'
@@ -129,29 +160,32 @@ def right_once(app,slot,card,operation,context,*,shifted=False):
     app.dev.hover(xy)
     pause(.36)
     im=app.frame()
-    if not context(im) or inspect(norm(im),slot,app.reader)!=card or not app.dev.owns(xy):
+    if not context(im) or _verified_card(app,norm(im),slot)!=card or not app.dev.owns(xy):
         raise Blocked('物品详情再次核对不符')
     serial=s.get('action_seq',0)+1
     key=s['id']+f'-op-{serial}'
     app.evidence_frame(key+'-grid',pre)
     app.evidence_frame(key+'-before',im)
     fresh=app.frame()
-    if not context(fresh) or not same_icon(icon(norm(im),slot),icon(norm(fresh),slot)) or inspect(norm(fresh),slot,app.reader)!=card:
+    if not context(fresh) or not same_icon(icon(norm(im),slot),icon(norm(fresh),slot)) or _verified_card(app,norm(fresh),slot)!=card:
         raise Blocked('确认前物品变动')
     target=app.dev.point(xy)
     p=wt.POINT()
     USER.GetCursorPos(ct.byref(p))
     if abs(target.x-p.x)>4 or abs(target.y-p.y)>4:raise Blocked('用户移动了指针')
-    s.update(action_seq=serial,pending_item=dict(operation=operation,target=card.row(slot),key=key,
-                                               before_cells=list(g.cells),shifted=shifted))
-    app.persist()
-    app.dev.check()
-    if (DATA/('DISABLE_SALES' if sale else 'DISABLE_CHESTS')).exists():raise Blocked('该项物品操作已停用')
-    USER.GetCursorPos(ct.byref(p))
-    if not app.dev.owns(xy) or abs(target.x-p.x)>4 or abs(target.y-p.y)>4:
-        raise Blocked('物品格失去窗口归属')
-    if not app.dev.ctrl.post_click(*xy,contact=1).wait().succeeded:
-        raise Blocked('物品操作执行结果未知，不重发')
+    with nullcontext(True) if sale else daily_chests.permit_click() as allowed:
+        if not allowed:
+            return None
+        s.update(action_seq=serial,pending_item=dict(operation=operation,target=card.row(slot),key=key,
+                                                   before_cells=list(g.cells),shifted=shifted))
+        app.persist()
+        app.dev.check()
+        if (DATA/('DISABLE_SALES' if sale else 'DISABLE_CHESTS')).exists():raise Blocked('该项物品操作已停用')
+        USER.GetCursorPos(ct.byref(p))
+        if not app.dev.owns(xy) or abs(target.x-p.x)>4 or abs(target.y-p.y)>4:
+            raise Blocked('物品格失去窗口归属')
+        if not app.dev.ctrl.post_click(*xy,contact=1).wait().succeeded:
+            raise Blocked('物品操作执行结果未知，不重发')
     app.dev.sent()
     pause(.85)
     after=app.frame()
@@ -277,9 +311,21 @@ def confirm_sale(app,pre,key):
     return final
 
 def trade_menu(f):
-    return (vis.near(f,'merchant-name',598,795,6,.87)
-            and vis.near(f,'trade-leave',623,844,6,.81)
-            and vis.near(f,'trade-entry',622,819,6,.70))
+    if not (vis.near(f,'merchant-name',598,795,6,.87)
+            and vis.near(f,'trade-leave',623,844,6,.81)):
+        return False
+    if vis.near(f,'trade-entry',622,819,6,.70):
+        return True
+    # Hover changes the white text to gold over a translucent roof.
+    # Match both unaffected strokes and the gold tint at the same point.
+    patch=f[815:845,618:666]
+    b,g,r=cv2.split(patch.astype(np.int16))
+    if not 87<=np.count_nonzero((r>114)&(g>91)&(b+40<g))<=250:
+        return False
+    t=vis.template('trade-entry')
+    hits=[cv2.minMaxLoc(cv2.matchTemplate(patch[:,:,i],t[:,:,i],cv2.TM_CCOEFF_NORMED))
+          for i in (1,2)]
+    return all(score>=.86 and abs(x-4)<=2 and abs(y-4)<=2 for _,score,_,(x,y) in hits) and hits[0][3]==hits[1][3]
 
 
 def enter_shop(app):
@@ -318,7 +364,10 @@ def collect_chest(app,slot,card,shifted=False):
     def context(f):
         if not shifted:return opened_context(f)
         return not shop(f) and not trade_menu(f) and vis.near(f,'bagfoot',1547,990,5,.78)
-    _,after,key=right_once(app,slot,card,'开箱',context,shifted=shifted)
+    receipt=right_once(app,slot,card,'开箱',context,shifted=shifted)
+    if receipt is None:
+        return
+    _,after,key=receipt
     confirm_open(app,after,key)
     app.last_grid=None
     app.last_frame=None
@@ -326,10 +375,17 @@ def collect_chest(app,slot,card,shifted=False):
 
 def process_new_chests(app):
     """Use newly acquired free chests while there is space, before returning to town."""
+    if not daily_chests.pending(app):
+        return
     s=app.session
     pending=s.get('chest_check',[])
     if not pending:return
+    if getattr(app,"mode",None) in ("gray4","rift50"):
+        from .chest_burst import field_boxes
+        return field_boxes(app)
     for slot in list(pending):
+        if not daily_chests.pending(app):
+            return
         f=park(app)
         if not app.battlefield(f) or not vis.repeat(f) or grid(app,f).count!=app.last_count:
             raise Blocked('开箱前需重新确认战斗与背包')
@@ -376,6 +432,33 @@ def plan_storage(session,rows):
     return result
 
 
+def reviewed_chests(app):
+    """Build a preflight list from this batch's saved pre-click inspections.
+
+    No sale or opening is planned. Origin, icon, lock state and bank action are
+    checked again by the live single-item deposit path.
+    """
+    from .stash_policy import mythic_card
+    s=app.session
+    done={r.get("source_key") for r in s.get("receipts",[])}
+    rows={}
+    for key,source in s.get("new_slots",{}).items():
+        if (not key.isdecimal() or not 0<=int(key)<60 or not source or source in done
+                or not source.startswith(s["id"]+"-") or "-opened-" in source):
+            continue
+        slot=int(key)
+        path=app.evidence/f"review-{s.get('batch',0)}-{slot+1}-bag.png"
+        if not path.is_file() or not path.stat().st_size:
+            continue
+        crop=cv2.imdecode(np.fromfile(path,np.uint8),1)
+        if crop is None or crop.shape[1]!=388 or crop.shape[0]<320:
+            continue
+        card=mythic_card(crop,194,crop.shape[0]-19,app.reader,bank=False)
+        if card:
+            rows[slot]=card.row(slot)
+    return plan_storage(s,rows)
+
+
 def scan(app,shifted=False):
     rows={}
     candidates={}
@@ -391,7 +474,7 @@ def scan(app,shifted=False):
         if g.count!=app.last_count:raise Blocked('核对时背包数量发生变化')
         if index not in g.occupied:continue
         card=read_slot(app,index,f,shifted=shifted)
-        if card.inside and 60-g.count>=card.inside and not (DATA/'DISABLE_CHESTS').exists():
+        if card.inside and 60-g.count>=card.inside and daily_chests.enabled():
             collect_chest(app,index,card,shifted)
             return None,None
         if single_legendary(card,'装备'):
@@ -528,7 +611,7 @@ def _settle(town,frame):
         pause(.8)
     if not roof(app.frame()):raise Blocked('未确认从商店返回雪城')
     if (len(s.get('sold',[]))>sold_before and any(r.get('inside') for r in rows.values())
-            and not (DATA/'DISABLE_CHESTS').exists()):
+            and daily_chests.enabled()):
         # First pass can start with 60/60. Space freed by selling is now safe
         # to use for a second pass over only the remaining acquired chests.
         app.db.note('出售已腾出空格，入库前复查本趟免费箱。')

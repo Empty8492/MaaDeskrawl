@@ -218,7 +218,7 @@ class RiftV2(unittest.TestCase):
         w._hold("连续失败 3 次")
         self.assertEqual(w.priority(), 0)
 
-    def test_entry_spends_at_most_once_on_confirmed_50(self):
+    def test_entry_selects_once_and_confirms_arrival_without_foreground_billing(self):
         w = self.worker
         w.observe(self.hud, "rift50")
         w.state["skulls"] = 3
@@ -237,7 +237,135 @@ class RiftV2(unittest.TestCase):
         self.assertEqual(click, [rv.entry(panel)["go"]])
         w._gate(self.hud)
         self.assertEqual(w.farm.session["stage"], "farm")
-        self.assertEqual(w.route["await_skull_receipt"], 3)
+        self.assertEqual(w.route["skull_balance"], {"balance": 3, "clears": 0})
+        self.assertEqual(w.state["skulls"], 3)
+        self.assertEqual(w.emit.call_args.args, ("入场", "已核实 T50 新局"))
+        self.assertEqual(w.priority(), 0)
+        self.dev.key.assert_not_called()
+
+    def test_skull_receipt_counts_unique_clears_between_stable_readings(self):
+        w = self.worker
+        w.observe(self.hud, "rift50")
+        w._record_skull_balance(100)
+        clear_frame = self.hud.copy()
+
+        def observe_balance(balance):
+            w.last_obs = 0
+            with patch.object(rv, "skulls", return_value=balance):
+                w.observe(self.hud, "rift50")
+
+        def settlement(reader, frame):
+            return {"map": rv.RIFT, "duration": 87, "cumulative": clear_count}
+
+        with (
+            patch.object(rv, "win", side_effect=lambda frame: frame is clear_frame),
+            patch.object(rv, "settlement", side_effect=settlement),
+            patch("deskrawl.vision.role", return_value=True),
+        ):
+            observe_balance(100)
+            observe_balance(100)
+            self.assertEqual(w.route["skull_balance"], {"balance": 100, "clears": 0})
+            for clear_count in (24, 25):
+                w.observe(clear_frame, "rift50")
+                w.observe(clear_frame, "rift50")
+                observe_balance(100)
+                observe_balance(100)
+            self.assertEqual(w.route["skull_balance"], {"balance": 100, "clears": 2})
+            observe_balance(94)
+            observe_balance(None)
+            observe_balance(94)
+            self.assertEqual(w.route["skull_balance"], {"balance": 100, "clears": 2})
+            observe_balance(94)
+            observe_balance(94)
+
+        receipt, = [call for call in w.emit.call_args_list if call.args[0] == "头骨余额"]
+        self.assertEqual(
+            receipt.kwargs,
+            dict(mode="rift50", before=100, after=94, net_decrease=6, observed_clears=2),
+        )
+        self.assertEqual(w.route["skull_balance"], {"balance": 94, "clears": 0})
+        self.assertEqual(
+            json.loads(w.route_file.read_text(encoding="utf8"))["skull_balance"],
+            w.route["skull_balance"],
+        )
+
+    def test_legacy_skull_pending_keeps_baseline_without_blocking_unreadable_pickup(self):
+        self.worker.route_file.write_text('{"await_skull_receipt": 100}', encoding="utf8")
+        w = DeskWorker(self.dev, self.emit, folder=self.worker.folder, ledger_dir=self.root)
+        self.addCleanup(w.close)
+        w.observe(self.hud, "rift50")
+        self.assertNotIn("await_skull_receipt", w.route)
+        self.assertEqual(w.route["skull_balance"], {"balance": 100, "clears": 0})
+        self.assertEqual(w.priority(), 0)
+
+        def pick():
+            self.dev.key("SPACE")
+            w.farm.last_pick = time.monotonic()
+
+        with (
+            patch.object(w.farm, "frame", return_value=self.hud),
+            patch.object(w.farm, "step", side_effect=pick),
+            patch.object(rv, "skulls", return_value=None),
+        ):
+            self.assertTrue(w.act(pickup=True))
+        self.dev.key.assert_called_once_with("SPACE")
+        self.assertEqual(w.route["skull_balance"], {"balance": 100, "clears": 0})
+        self.emit.assert_not_called()
+
+    def test_normal_pickup_reconciles_with_two_already_captured_bag_frames(self):
+        w = self.worker
+        w.observe(self.hud, "rift50")
+        w.route["skull_balance"] = {"balance": 100, "clears": 1}
+        before, after = self.hud.copy(), self.hud.copy()
+
+        def pick():
+            self.dev.key("SPACE")
+            w.farm.last_frame = before
+            w.farm.last_pick = time.monotonic()
+
+        with (
+            patch.object(w.farm, "frame", side_effect=[self.hud, after]),
+            patch.object(w.farm, "step", side_effect=pick),
+            patch.object(rv, "skulls", return_value=96) as read_skulls,
+        ):
+            self.assertTrue(w.act(pickup=True))
+        self.assertEqual(read_skulls.call_count, 2)
+        self.dev.key.assert_called_once_with("SPACE")
+        self.assertEqual(w.emit.call_args.kwargs["net_decrease"], 4)
+        self.assertEqual(w.emit.call_args.kwargs["observed_clears"], 1)
+        self.assertEqual(w.route["skull_balance"], {"balance": 96, "clears": 0})
+
+    def test_right_pickup_reconciles_with_normalized_bag_frames(self):
+        from deskrawl import merchant, right_bag
+
+        w = self.worker
+        w.observe(self.hud, "rift50")
+        w.route["skull_balance"] = {"balance": 100, "clears": 1}
+        shifted = np.zeros_like(self.hud)
+        before, after = shifted.copy(), shifted.copy()
+
+        def pick(farm, confirmed_at, pickup):
+            self.assertTrue(pickup)
+            self.dev.key("SPACE")
+            farm.last_frame = after
+            farm.last_pick = time.monotonic()
+
+        def read_skulls(reader, frame):
+            return 97 if frame is before or frame is after else None
+
+        with (
+            patch.object(w.farm, "frame", side_effect=[self.hud, shifted, self.hud]),
+            patch.object(w.farm, "step"),
+            patch.object(merchant, "shifted_bag", side_effect=lambda frame: frame is shifted),
+            patch.object(merchant, "translated", return_value=before),
+            patch.object(right_bag, "visible", return_value=True),
+            patch.object(right_bag, "process", side_effect=pick),
+            patch.object(rv, "skulls", side_effect=read_skulls),
+        ):
+            self.assertTrue(w.act(pickup=True))
+        self.dev.key.assert_called_once_with("SPACE")
+        self.assertEqual(w.emit.call_args.kwargs["net_decrease"], 3)
+        self.assertEqual(w.route["skull_balance"], {"balance": 97, "clears": 0})
 
     def test_explicit_resume_after_full_warehouse(self):
         self.worker.observe(self.hud, "rift50")
@@ -298,6 +426,64 @@ class RiftV2(unittest.TestCase):
         rows = w.db._db.execute("SELECT data FROM events WHERE kind='run'").fetchall()
         self.assertEqual(len(rows), 1)
         self.assertEqual(json.loads(rows[0][0])["duration"], 86)
+
+    def test_first_clear_uses_total_and_late_timer_cannot_replace_it(self):
+        w = self.worker
+        w.observe(self.hud, "rift50")
+        rec = {"map": rv.RIFT, "cumulative": 1, "duration": None, "total_seconds": 83}
+        with (
+            patch.object(rv, "win", return_value=True),
+            patch.object(rv, "settlement", return_value=rec.copy()),
+            patch.object(rv, "clock", return_value=95),
+        ):
+            w.observe(self.hud, "rift50")
+            w.observe(self.hud, "rift50")
+        rows = w.db._db.execute("SELECT data FROM events WHERE kind='run'").fetchall()
+        self.assertEqual(len(rows), 1)
+        stored = json.loads(rows[0][0])
+        self.assertEqual((stored["duration"], stored["total_seconds"]), (83, 83))
+        self.assertEqual(stored["duration_source"], "首局结算总耗时")
+
+    def test_occluded_total_needs_fresh_countdown_and_consecutive_settlement(self):
+        w = self.worker
+        w.observe(self.hud, "rift50")
+        w.route.update(last_count=1, last_total=83, win_wall=1000)
+        w.clock, w.clock_at = 810, 198
+        rec = {"map": rv.RIFT, "cumulative": 2, "duration": None,
+               "total_seconds": None, "occluded_total": 173}
+        with (
+            patch.object(rv, "settlement", return_value=rec.copy()),
+            patch.object(rv, "clock", return_value=None),
+            patch("deskrawl.rift_worker.time.time", return_value=1092),
+            patch("deskrawl.rift_worker.time.monotonic", return_value=201),
+        ):
+            w.clock_checked_at = 0
+            w.observe(self.hud, "rift50")
+            self.assertEqual(w.clock_at, 198)
+            w._record_clear(self.hud)
+        self.assertIsNone(w.state["last_duration"])
+        self.assertIsNone(w.route["last_total"])
+
+        w.route.update(last_count=1, last_total=83, win_wall=1000)
+        skipped_count = dict(rec, cumulative=3)
+        with (
+            patch.object(rv, "settlement", return_value=skipped_count),
+            patch("deskrawl.rift_worker.time.time", return_value=1092),
+            patch("deskrawl.rift_worker.time.monotonic", return_value=199),
+        ):
+            w._record_clear(self.hud)
+        self.assertIsNone(w.state["last_duration"])
+        self.assertIsNone(w.route["last_total"])
+
+        w.route.update(last_count=1, last_total=83, win_wall=1000)
+        with (
+            patch.object(rv, "settlement", return_value=rec.copy()),
+            patch("deskrawl.rift_worker.time.time", return_value=1092),
+            patch("deskrawl.rift_worker.time.monotonic", return_value=199),
+        ):
+            w._record_clear(self.hud)
+        self.assertEqual(w.state["last_duration"], 90)
+        self.assertEqual(w.route["last_total"], 173)
 
     @unittest.skipUnless((SAMPLES / "bag-healing.png").exists(), "需要本机背包回放样本")
     def test_healing_numbers_use_multiple_frames_and_independent_capacity(self):

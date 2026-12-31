@@ -3,11 +3,24 @@
   <head>
     <meta charset="utf-8"/>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark"/>
+    <meta name="color-scheme" content="light dark"/>
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; object-src 'none'; form-action 'none';"/>
+    <script>
+      const savedAppearance = new URLSearchParams(location.hash.slice(1)).get('appearance')
+      const appearance = savedAppearance === 'light' || savedAppearance === 'dark' ? savedAppearance : 'system'
+      const look = appearance === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : appearance
+      document.documentElement.dataset.appearance = appearance
+      document.documentElement.dataset.look = look
+      document.documentElement.style.colorScheme = look
+    </script>
+    <style>
+      :root { --startup-base: #f3f5f6; --startup-text: #182327; }
+      :root[data-look='dark'] { --startup-base: #111618; --startup-text: #f2f6f6; }
+      body { margin: 0; background: var(--base, var(--startup-base)); color: var(--body, var(--startup-text)); }
+    </style>
     <title>MaaDeskrawl · 双游戏看板</title>
   </head>
-  <body style="margin:0;background:#101114;color:#e7e7e7">
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

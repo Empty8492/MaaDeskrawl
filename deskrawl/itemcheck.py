@@ -73,6 +73,16 @@ def origin(app,slot,frame,*,shop=False):
     if before is None or before.shape[:2]!=(332,494):return False
     saved,now=icon(before,slot,True),icon(frame,slot)
     if same_icon(saved,now):return True
+    if shop and app.session.get('stage')=='warehouse_chests':
+        # The shop and normal bag use different subpixel alignment. Only
+        # accept the alternate full-tile proof for this batch's own drops.
+        from .merchant import _job_drop
+        from .chest_withdraw import same_art
+        from .stash import _tile
+        if _job_drop(app,slot):
+            x,y=point(slot)
+            if same_art(_tile(before,(x-462,y-736)),_tile(frame,(x,y))):
+                return True
     if not shop and key in app.session.get('right_sources',[]):
         # The saved tile was on the right and the warehouse bag is on
         # the left. Compare the same two phases in their original order.
@@ -100,6 +110,12 @@ def _read(reader,*crops):
     return [re.sub(r'\s','',v) if conf>=.91 else '' for v,conf in raw]
 
 
+def exact_chest_count(text):
+    """A minimum, range or '+' is not a safe space budget for a batch."""
+    match=re.fullmatch(r'内含([1-9])件物品',text)
+    return int(match[1]) if match else None
+
+
 def chest_card(frame,slot,reader):
     x,y=point(slot)
     # Match the isolated action and price strip. Never use a comparison heading
@@ -110,17 +126,29 @@ def chest_card(frame,slot,reader):
     if not vis.near(frame,'unlockedchest',left+11,top+238,5,.9):return None
     if not vis.near(frame,'chestbody',left+86,top+97,5,.84):return None
     p=frame[top:top+262,left:left+357]
-    name,kind,count,act,lock=_read(reader,p[12:48,65:-65],p[54:84,77:-63],p[139:161,84:203],
+    # Read the entire line, including possible qualifiers added in 1.3.
+    name,kind,count,act,lock=_read(reader,p[12:48,65:-65],p[54:84,77:-63],p[139:161,82:345],
                                   p[207:233,28:103],p[232:257,27:148])
-    amount=re.fullmatch(r'内含([1-9])件物品',count)
+    amount=exact_chest_count(count)
     if not (name in CHESTS and kind in {'普通宝箱','优秀宝箱','稀有宝箱'} and amount
             and act=='使用' and lock=='标记为锁定'):
         return Card(name or '宝箱待核',kind,'保留','类型、数量或锁定状态不明')
-    return Card(name,kind,'保留','普通免费宝箱 · 仅允许使用一次',act,inside=int(amount[1]))
+    return Card(name,kind,'保留','普通免费宝箱 · 仅允许使用一次',act,inside=amount)
 
 
-def decide(name,kind,action,lock,price,*,ordinary_prefix=True):
-    if any(v in kind+name for v in PROTECTED) or '+' in name or '＋' in name:
+def protected_equipment(name,kind,*,warehouse_drop=False):
+    # A base gear name can include the noun "rune". This exception is
+    # constrained to a catalogued name and an exact ordinary chest armour
+    # grade, never to a rune, set or higher variant.
+    if warehouse_drop and name=="符文守护法衣" and kind in ("传奇胸甲","传说胸甲"):
+        from .desk_harvest import known_type
+        if known_type(name)=="装备":
+            return False
+    return any(v in kind+name for v in PROTECTED) or '+' in name or '＋' in name
+
+
+def decide(name,kind,action,lock,price,*,ordinary_prefix=True,warehouse_drop=False):
+    if protected_equipment(name,kind,warehouse_drop=warehouse_drop):
         return Card(name or '特殊装备',kind,'保留','特殊变体或已强化')
     if lock!='标记为锁定':
         return Card(name or '名称待核',kind,'保留','锁定或锁定状态不明')
@@ -134,7 +162,7 @@ def decide(name,kind,action,lock,price,*,ordinary_prefix=True):
     return Card(name,kind,'可出售','已核对品质和未锁定标记',action,int(price))
 
 
-def inspect(frame,slot,reader):
+def inspect(frame,slot,reader,*,warehouse_drop=False):
     if frame.shape[:2]!=vis.SHAPE:return Card()
     chest=chest_card(frame,slot,reader)
     if chest is not None:return chest
@@ -171,4 +199,4 @@ def inspect(frame,slot,reader):
     gold=(R>130)&(G>97)&(R-G>15)&(R-G<72)&(B<70)
     violet=(B>138)&(B>G+18)&(R>G+18)
     if np.count_nonzero(gold | violet)>32:ok=False
-    return decide(name,kind,action,lock,price,ordinary_prefix=ok)
+    return decide(name,kind,action,lock,price,ordinary_prefix=ok,warehouse_drop=warehouse_drop)

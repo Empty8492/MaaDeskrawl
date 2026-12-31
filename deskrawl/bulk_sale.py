@@ -72,6 +72,17 @@ def changed_slots(pre,post,g0,g1,money0,money1):
     return sorted(lost)
 
 
+def warehouse_batch(s,frame,occupied):
+    """The warehouse task uses the native equipment-only filter for the whole bag."""
+    j=s.get('chest_job') or {}
+    return bool(s.get('stage')=='warehouse_chests' and s.get('mode') in ('gray4','rift50')
+                and j.get('active') and j.get('step')=='bulk' and j.get('bulk_equipment')
+                and (j.get('opened') or j.get('daily')) and not j.get('pending_boxes') and not j.get('intent')
+                and not any(s.get(k) for k in ('pending_item','pending_deposit','navigation_intent','pickup_intent'))
+                and not s.get('bag_rearranged') and set(range(5)).issubset(occupied)
+                and protected_loadout(frame) and ready(frame))
+
+
 def run(app):
     from .merchant import SALE, balance, grid, normalized, park
     s=app.session
@@ -83,7 +94,8 @@ def run(app):
         raise Blocked('商店筛选未确认。只勾选装备和普通、优秀、稀有，消耗品必须取消勾选')
     pre=normalized(first)
     g0=grid(app,pre)
-    if not eligible_baseline(s,first,g0.occupied):
+    if not (warehouse_batch(s,first,g0.occupied) if s.get('stage')=='warehouse_chests'
+            else eligible_baseline(s,first,g0.occupied)):
         raise Blocked('背包存在未经授权的原有物品，一键出售已停用')
     money0=balance(app,first)
     if money0 is None or g0.count!=app.last_count:raise Blocked('一键出售前金币或背包容量无法核实')

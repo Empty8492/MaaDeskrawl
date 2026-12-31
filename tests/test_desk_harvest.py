@@ -131,7 +131,7 @@ class DeskHarvest(TestCase):
         with TemporaryDirectory() as tmp,patch("deskrawl.farm.DATA",Path(tmp)),patch("deskrawl.farm.pause"):
             farm=Farm(Mock(),Mock())
             g0,g1=map(vision.bag,(before,after))
-            farm.frame=Mock(side_effect=[before,after])
+            farm.frame=Mock(side_effect=[before,after,after,after])
             farm.battlefield=Mock(return_value=True)
             farm.read_bag=Mock(side_effect=[(before,g0),(after,g1)])
             farm.record_harvest=Mock(return_value=[])

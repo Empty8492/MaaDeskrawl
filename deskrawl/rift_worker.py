@@ -5,7 +5,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import rift_vision as rv
+from . import daily_chests, rift_vision as rv
 from . import combat_recovery as recovery
 from . import vision as vis
 from .device import DATA, Blocked, save
@@ -166,6 +166,12 @@ class SessionTown(Town):
             return self.gray_full_verified(frame)
         super().do_full(frame)
 
+    def do_sell(self,frame):
+        from .chest_job import start_daily
+        if self.s.get("pending_item") or self.s.get("pending_deposit"):
+            raise Blocked("先核实原有交易，不重复出售")
+        start_daily(self.app.owner)
+
     def do_recheck(self, frame):
         # In v2 all pickups use the per-game timer. The legacy town loop
         # pressed Space several more times, immediately refilling small gaps.
@@ -180,10 +186,61 @@ class SessionTown(Town):
             return
         if not roof(frame):
             return self.wait_state("等待仓库面板关闭与城镇画面")
+        s=self.s
+        if s.get("repack_start") is not None:
+            before=s.pop("repack_start")
+            if (not s.get("stash_reviewed") or s.get("no_space")
+                    or not isinstance(self.app.last_count,int) or self.app.last_count>=before
+                    or len(s.get("receipts",[]))<=s.get("repack_receipts",0)):
+                return self.hold("旅行受阻，未核实腾出背包格，未再次按空格")
+            s.pop("ground_checked",None)
+            s.pop("repack_map_closed",None)
+            s.pop("bag_blocked",None)
+            self.advance("ground",gate_recheck={"kind":"灰4旅行","closed":True})
+            return
         self.advance("map")
+
+    def _resume_unopened_storage(self, frame):
+        """Reacquire a verified, never submitted storage plan once before grey fallback."""
+        from . import stash
+        from .stash_policy import stash_category
+        from .mapnav import analyze
+        s=self.s
+        if (not s.get("returned") or not s.get("route_only") or not s.get("bag_blocked")
+                or s.get("storage_rechecked") or not s.get("merchant_checked") or self.app.last_count!=60
+                or s.get("recovery_from") not in ("town","map") or not s.get("stash_plan")
+                or any(s.get(k) for k in ("navigation_intent","pending_item","pending_deposit",
+                    "pickup_intent","no_space","receipts","stash_reviewed","stash_pages","gate_recheck"))
+                or not all(isinstance(k,str) and k.isdecimal() and stash.planned(s,int(k),stash_category)
+                           for k in s["stash_plan"])):
+            return False
+        if not recovery.clear_town(frame):
+            state=analyze(frame)
+            if s.get("storage_map_closed") or not (state["map"] and state["inferno"] and not state["gray4"]
+                    and not state["go"] and state["node"] and not rv.hud(frame)):
+                return False
+            s["storage_map_closed"]=True
+            self.app.persist()
+            self.dev.key("M")
+            pause(.78)
+            frame=self.app.frame()
+        if not recovery.clear_town(frame):
+            return False
+        pause(.36)
+        fresh=self.app.frame()
+        if not recovery.clear_town(fresh) or roof(frame)!=roof(fresh):
+            return False
+        s.pop("bag_blocked",None)
+        s.pop("route_only",None)
+        s.pop("recovery_reason",None)
+        self.advance("town",storage_rechecked=True)
+        self.app.owner.emit("恢复整理","已核实未提交的存仓计划，重新定位储物箱，完成后返回灰 4",mode=self.app.mode)
+        return True
 
     def do_map(self, frame):
         owner = self.app.owner
+        if self._resume_unopened_storage(frame):
+            return
         if self.s.get("bag_blocked"):
             owner.fallback("背包无可安全处理的物品，返回灰 4 继续原生战斗")
         elif self.s.get("no_space"):
@@ -193,16 +250,123 @@ class SessionTown(Town):
         if self.s.get("gate_recheck"):
             self.advance("ground" if not self.s.get("ground_checked") else "portal_ready")
             return
+        if vis.overlay(frame):
+            from .mapnav import analyze
+            if analyze(frame)["map"] and not self.s.get("gate_closed_map"):
+                self.s["gate_closed_map"]=True
+                self.app.persist()
+                self.dev.key("M")
+                pause(.5)
+                return
         self.s.pop("gate_balance", None)
+        for key in ("gate_closed_map", "gate_inventory_requested", "scrolls", "last_bounds", "stationary"):
+            self.s.pop(key, None)
         self.app.status("重返裂隙 50", "核实城镇入口和剩余头骨")
         self.advance("rift_gate")
 
+    def _selected_gray_map(self,frame):
+        from .mapnav import analyze
+        info=analyze(frame)
+        return bool(self.s.get("returned") and self.app.owner.target=="gray4"
+                    and not rv.hud(frame) and info["map"] and info["inferno"] and info["gray4"])
+
+    def do_enter(self, frame):
+        if not self._retry_unsubmitted_cards(frame):
+            return super().do_enter(frame)
+
+    def _retry_unsubmitted_cards(self, frame):
+        """Only re-read positively attributed, pre-click skips after a failed trip."""
+        from .stash_policy import stash_category
+        s=self.s
+        before_travel = s.get("stage") == "enter"
+        if (s.get("verified_card_review") or not s.get("merchant_checked")
+                or not s.get("stash_skipped") or self.app.last_count!=s.get("used")
+                or (not before_travel and (s.get("stage")!="arrival" or s.get("card_review_retried")
+                    or time.time()-s.get("stage_at",time.time())<20))
+                or any(s.get(k) for k in ("pending_item","pending_deposit","navigation_intent",
+                    "pickup_intent","ground_checked","gate_recheck","no_space","stash_plan"))
+                or not s.get("returned") or self.app.owner.target!="gray4"):
+            return False
+        if not self._selected_gray_map(frame):
+            if before_travel:
+                return False
+            # Restoring the pointer can reveal a material tooltip over the
+            # title. Move to a verified map heading without clicking.
+            from .mapnav import analyze
+            info=analyze(frame)
+            if not info["map"] or not info["inferno"] or rv.hud(frame):
+                return False
+            self.dev.hover((960,380))
+            pause(.35)
+            if not self._selected_gray_map(self.app.frame()):return False
+        done={r.get("source_slot")for r in s.get("receipts",[])}
+        plan={}
+        for item in s["stash_skipped"]:
+            slot=item.get("slot")
+            if (type(slot) is not int or not 1<=slot<=60 or slot in done
+                    or item.get("reason")!="仓库中的品级、锁定或存入动作未能独立确认"
+                    or not item.get("source_key")
+                    or s.get("new_slots",{}).get(str(slot-1))!=item["source_key"]
+                    or not stash_category(item.get("name"),item.get("quality"))):
+                continue
+            plan[str(slot-1)]={k:item[k] for k in ("name","quality","source_key")}
+        if before_travel:
+            # Review only if the saved pre-click evidence now independently
+            # agrees. run_bank still validates origin and three fresh frames.
+            import cv2
+            import numpy as np
+            from .stash import _stash_card
+            from .town import highlighted_page
+            for key in list(plan):
+                src=self.app.evidence/f"stash-unverified-{int(key)+1}.png"
+                image=cv2.imdecode(np.fromfile(src,np.uint8),1) if src.is_file() and src.stat().st_size else None
+                page=highlighted_page(image) if image is not None and image.shape[:2]==vis.SHAPE else None
+                if not page or not _stash_card(image,int(key),plan[key],self.app.reader,page):
+                    del plan[key]
+        if not plan or not self._selected_gray_map(self.app.frame()):return False
+        if before_travel:
+            s["verified_card_review"]=True
+        s["card_review_retried"]=True
+        self.app.persist()
+        self.dev.key("M")
+        pause(.8)
+        first=self.app.frame()
+        pause(.3)
+        second=self.app.frame()
+        if not recovery.clear_town(first) or not recovery.clear_town(second) or roof(first)!=roof(second):
+            return self.wait_state("旅行受阻，未确认回到储物箱旁")
+        s.pop("stash_reviewed",None)
+        s.pop("stash_pages",None)
+        self.advance("town",stash_plan=plan)
+        self.app.owner.emit("恢复整理","只复核未发出存仓操作的白名单原格",mode=self.app.mode)
+        return True
+
     def travel_interrupted(self,frame):
-        if (not rv.hud(frame) and rv.travel_warning(frame) and roof(frame)
-                and self.app.owner.target == "gray4" and self.s.get("returned")):
+        if (not rv.hud(frame) and rv.travel_warning(frame)
+                and self.app.owner.target == "gray4" and self.s.get("returned")
+                and (roof(frame) or self._selected_gray_map(frame))):
             self.app.evidence_frame("gray-travel-warning",frame)
-            if self.s.get("ground_checked") or self.s.get("no_space"):
+            s=self.s
+            # A new trip warning and a verified post-pickup deposit together
+            # authorise one more pickup. A warning alone never re-arms Space.
+            prior=s.get("ground_receipts")
+            if (s.get("ground_checked") and type(prior) is int
+                    and not s.get("no_space") and not s.get("gate_recheck")
+                    and not any(s.get(k) for k in ("pickup_intent","pending_item","pending_deposit","navigation_intent"))
+                    and type(self.app.last_count) is int and self.app.last_count<60
+                    and any(r.get("freed")==1 and r.get("destination")
+                            and r.get("after",{}).get("bag")==self.app.last_count
+                            for r in s.get("receipts",[])[prior:])):
+                s.pop("ground_checked")
+                s.pop("ground_receipts")
+            if s.get("ground_checked") or s.get("no_space"):
+                # Persist the stop first. A map left open covers TBH's bag.
+                # Never submit travel or pickup again to clear an obstruction.
                 self.hold("仍有地面物品，已停止旅行，不重复拾取")
+                if (not any(self.s.get(k) for k in ("pending_item","pending_deposit",
+                        "pickup_intent","navigation_intent","gate_recheck"))
+                        and self._selected_gray_map(frame) and self._selected_gray_map(self.app.frame())):
+                    self.dev.key("M")
                 return True
             self.s["gate_recheck"]={"kind":"灰4旅行"}
             self.advance("ground")
@@ -211,6 +375,8 @@ class SessionTown(Town):
 
     def do_arrival(self, frame):
         if self.travel_interrupted(frame):
+            return
+        if self._retry_unsubmitted_cards(frame):
             return
         if rv.hud(frame):
             return self.wait_state("等待进入灰 4")
@@ -250,12 +416,15 @@ class DeskWorker:
             if self.route_file.exists()
             else {}
         )
+        prior = self.route.pop("await_skull_receipt", None)
+        if type(prior) is int:
+            self.route.setdefault("skull_balance", {"balance": prior, "clears": 0})
         self.configured = self.route.get("configured")
         self.target = self.route.get("target")
         self.db = Ledger(ledger_dir or DATA)
         self.db.strict_trip = True
         self.farm = None
-        self.confirmed_skulls_at = 0.0
+        self.skull_sample = None
         self.state = {
             "phase": "等待目标画面",
             "capacity": 60,
@@ -263,6 +432,7 @@ class DeskWorker:
             "failures": self.route.get("failures", 0),
         }
         self.clock = None
+        self.clock_checked_at = 0.0
         self.clock_at = self.new_round = self.last_obs = self.last_gray_log = (
             self.loss_checked
         ) = 0.0
@@ -282,6 +452,10 @@ class DeskWorker:
 
     def _open(self, mode):
         self.farm = SessionFarm(self, mode)
+        self.skull_sample = None
+        if mode == "gray4":
+            self.route.pop("skull_balance", None)
+        self.gray_log_pending = mode == "gray4"
         self.log_reader = RunReader(self.farm.reader, rift=True)
         self.log_at = 0.0
         self.route["session_mode"] = mode
@@ -333,6 +507,12 @@ class DeskWorker:
             self.emit("恢复", "已从仓满原生续战恢复，将重新核验背包", mode=f.mode)
             return
         if s["stage"] != "hold":
+            return
+        if (s.get("previous")=="arrival" and s.get("ground_checked") and
+                s.get("hold_reason")=="仍有地面物品，已停止旅行，不重复拾取"
+                and self.target=="gray4" and self.can_rejoin_gray()):
+            self.farm.stash.advance("unload_ground")
+            self.state.update(hold=False)
             return
         intent = s.get("navigation_intent")
         if intent:
@@ -425,6 +605,7 @@ class DeskWorker:
         self.town_since=None
         self.state.update(mode=mode, level=LABEL[mode], passive=passive,bag_used=f.last_count)
         if mode=="gray4":
+            self.gray_log_pending=True
             self.state.update(phase="灰 4 · 战斗",detail="等待定时拾取",wave=None,seconds_left=None)
             f.trusted=True
             f.last_confirmed=time.monotonic()
@@ -441,52 +622,86 @@ class DeskWorker:
             )
         self.emit("暂停", why, mode=self.farm.mode)
 
+    def _record_skull_balance(self, balance):
+        """Record the net difference of verified balances during observed clears."""
+        self.state["skulls"] = balance
+        prior = self.route.get("skull_balance")
+        if prior and balance == prior["balance"]:
+            return
+        self.route["skull_balance"] = {"balance": balance, "clears": 0}
+        self._save()
+        if prior and balance < prior["balance"] and prior["clears"]:
+            net_decrease = prior["balance"] - balance
+            self.emit(
+                "头骨余额",
+                f"炼狱头骨净减 {net_decrease} 个，期间核实通关 {prior['clears']} 次",
+                mode="rift50",
+                before=prior["balance"],
+                after=balance,
+                net_decrease=net_decrease,
+                observed_clears=prior["clears"],
+            )
+
     def _record_clear(self, frame):
         rec = rv.settlement(self.farm.reader, frame)
-        total = rv.clock(self.farm.reader, frame, (670, 797, 81, 17))
         if not rec:
             return
-        rec["total_seconds"] = total
+        now, wall = time.monotonic(), time.time()
+        count = rec["cumulative"]
+        total = rec.get("total_seconds")
+        occluded_total = rec.pop("occluded_total", None)
+        if total is not None and (total <= 0 or count is not None and total > count * rv.RUN_LIMIT):
+            total = None
+
         rec["duration_source"] = "单次耗时" if rec["duration"] is not None else None
         log_at, log_duration = getattr(self, "log_receipt", (-100, None))
-        if rec["duration"] is None and 0 <= time.monotonic() - log_at < 3:
-            rec.update(duration=log_duration, duration_source="本局新增战斗日志")
-        single = rec["duration"]
+        if rec["duration"] is None:
+            if log_duration is not None and 0 < log_duration <= rv.RUN_LIMIT and 0 <= now - log_at < 3:
+                rec.update(duration=log_duration, duration_source="本局新增战斗日志")
+            elif count == 1 and total is not None:
+                rec.update(duration=total, duration_source="首局结算总耗时")
+
         old_count = self.route.get("last_count")
         old_total = self.route.get("last_total")
+        candidate = total if total is not None else occluded_total
         if (
-            single is None
-            and type(rec["cumulative"]) is int
-            and type(old_count) is int
-            and rec["cumulative"] == old_count + 1
-            and type(total) is int
+            type(count) is int
+            and type(old_count) is int and old_count >= 1 and count == old_count + 1
+            and type(candidate) is int
             and type(old_total) is int
+            and 0 < old_total <= old_count * rv.RUN_LIMIT
             and self.clock is not None
-            and time.monotonic() - self.clock_at < 2
-            and 0 < total - old_total <= 900
-            and abs((total - old_total) - (900 - self.clock)) <= 3
-            and abs((total - old_total) - (time.time() - self.route.get("win_wall", 0)))
-            <= 6
+            and 0 <= now - self.clock_at < 2
+            and 0 < candidate - old_total <= rv.RUN_LIMIT
+            and abs((candidate - old_total) - (rv.RUN_LIMIT - self.clock)) <= 3
+            and abs((candidate - old_total) - (wall - self.route.get("win_wall", 0))) <= 6
         ):
-            rec["duration"] = total - old_total
-            rec["duration_source"] = "连续结算总耗时差，末波倒计时已核对"
-        ident = f"{rec['cumulative']}-{total}"
+            total = candidate
+            if rec["duration"] is None:
+                rec.update(duration=total - old_total,
+                           duration_source="连续结算总耗时差，末波倒计时已核对")
+        rec["total_seconds"] = total
+        ident = f"{count}-{total}"
         if self.route.get("win_id") != ident or (
-            rec["cumulative"] is None
+            count is None
             and total is None
-            and time.time() - self.route.get("win_wall", 0) > 40
+            and wall - self.route.get("win_wall", 0) > 40
         ):
             self.route.update(
                 win_id=ident,
-                win_wall=time.time(),
+                win_wall=wall,
                 win_key=uuid.uuid4().hex,
                 failures=0,
-                last_count=rec["cumulative"],
+                last_count=count,
                 last_total=total,
             )
+            self.skull_sample = None
+            if "skull_balance" in self.route:
+                self.route["skull_balance"]["clears"] += 1
             self._save()
         key = "rift-" + self.route["win_key"]
-        if self.db.event("run", rec, key):
+        inserted = self.db.event("run", rec, key)
+        if inserted:
             save(self.folder / (key + ".png"), frame[425:900, 580:1335])
             self.emit(
                 "通关",
@@ -496,9 +711,9 @@ class DeskWorker:
                 duration_source=rec["duration_source"],
                 wave=10,
             )
-        self.clear_at = time.monotonic()
-        self.clear_key = key
-        self.clear_duration = single
+        self.clear_at = now
+        self.clear_key = key if inserted else None
+        self.clear_duration = rec["duration"]
         self.state["failures"] = 0
         self.state["last_duration"] = rec["duration"]
 
@@ -512,6 +727,9 @@ class DeskWorker:
         return bool(s.get("returned") and (
             (s.get("stage")=="hold" and s.get("previous")=="bank" and
              s.get("hold_reason") in ("单件入库前目标发生变化","背包仍满，未发现可核实的入库目标或可用空间"))
+            or (s.get("stage")=="hold" and s.get("previous")=="arrival"
+                and s.get("ground_checked")
+                and s.get("hold_reason")=="仍有地面物品，已停止旅行，不重复拾取")
             or s.get("stage") in ("bank","verify_manual")))
 
     def _verify_manual(self,frame):
@@ -544,11 +762,17 @@ class DeskWorker:
                         "pending_item","pending_deposit","pickup_intent","navigation_intent")):
                     return self._hold("灰 4 有未核实的操作，不覆盖进度")
         old_id=s["id"]
-        self._fresh_baseline(f,"manual-recovery-")
+        if s.get("verified_manual_store") and s.get("receipts"):
+            if (s.get("chest_job") or {}).get("intent"):
+                return self._hold("手动恢复时仍有未核实的存入")
+            f.stash.finish_arrival(current)
+            if f.session.get("stage")!="farm":
+                return
+        else:
+            self._fresh_baseline(f,"manual-recovery-")
         self.arrived("gray4")
         self.farm.trusted=True
         self.farm.last_confirmed=time.monotonic()
-        self.route.pop("await_skull_receipt",None)
         self.route["failures"]=0
         self._save()
         self.state.update(hold=False,passive=False,level=TARGET,phase="灰 4 · 战斗",
@@ -574,6 +798,13 @@ class DeskWorker:
         f = self.farm
         s = f.session
         now = time.monotonic()
+        if s["stage"]=="farm" and (s.get("chest_check") or s.get("field_burst")):
+            daily_chests.pending(f)
+        if s.get("chest_job"):
+            from .chest_job import publish
+            publish(self)
+            if s["stage"]=="warehouse_chests":
+                return
         if s["stage"] not in ("hold", "reconcile") and any(
             s.get(k) for k in ("pickup_intent", "pending_item", "pending_deposit")
         ):
@@ -581,6 +812,17 @@ class DeskWorker:
             # observe is serialized with act and therefore only sees a finished receipt.
             self._hold("上次物品操作的回执待核")
             return
+        # The leftmost login camera is different from a mid-run trip to town.
+        # Start a new inventory baseline only here, never during a transaction.
+        if (s["stage"] == "farm" and self.target == mode == "rift50"
+                and not in_rift and self.clock is None and not f.trusted
+                and not s.get("navigation_intent") and not s.get("chest_check")
+                and not s.get("field_burst") and not (s.get("chest_job") or {}).get("active")
+                and rv.arrival_walk(frame)):
+            if f.last_count is not None or s.get("new_slots") or s.get("baseline"):
+                self._fresh_baseline(f, "login-")
+                s = f.session
+            f.stash.advance("route_return", route_only=True)
         if (mode==self.target=="gray4" and s["stage"] in ("hold","bank")
                 and self.can_rejoin_gray() and vis.lava(frame) and not in_rift
                 and not roof(frame) and not vis.overlay(frame)):
@@ -612,6 +854,10 @@ class DeskWorker:
         if s["stage"] == "hold":
             self.state.update(phase="已暂停", detail=s.get("hold_reason", "待复核"))
             return
+        elif s["stage"] == "verify_manual":
+            self.state.update(phase="等待核实手动恢复的地图",level="当前地图待核",
+                              detail="电脑空闲后检查世界地图，保留原生战斗")
+            return
         elif s["stage"] == "native":
             if s.get("bag_blocked"):
                 self.state.update(phase="灰 4 · 原生战斗",level=LABEL["gray4"],
@@ -625,7 +871,9 @@ class DeskWorker:
                 duration = records[0]["duration"]
                 self.log_receipt = (now, duration)
                 if (
-                    getattr(self, "clear_duration", None) is None
+                    getattr(self, "clear_key", None)
+                    and 0 < duration <= rv.RUN_LIMIT
+                    and self.clear_duration is None
                     and 0 < now - getattr(self, "clear_at", -100) < 8
                 ):
                     self.db.run_duration(self.clear_key, duration, "本局新增战斗日志")
@@ -635,8 +883,8 @@ class DeskWorker:
             if not self.in_win:
                 self.in_win = True
                 self._record_clear(frame)
-            elif self.clear_duration is None:
-                seconds = rv.clock(f.reader, frame, (665, 756, 90, 19))
+            elif getattr(self, "clear_key", None) and self.clear_duration is None:
+                seconds = rv.clock(f.reader, frame, rv.SINGLE_CLOCK)
                 if seconds is not None:
                     self.db.run_duration(self.clear_key, seconds)
                     self.emit(
@@ -659,9 +907,10 @@ class DeskWorker:
         if self.in_win and not in_rift and not roof(frame):
             return
         self.in_win = False
-        if in_rift and now - self.clock_at >= 0.48:
+        if in_rift and now - self.clock_checked_at >= 0.48:
+            self.clock_checked_at = now
             seconds = rv.clock(f.reader, frame)
-            if seconds is not None and 0 <= seconds <= 900:
+            if seconds is not None and 0 <= seconds <= rv.RUN_LIMIT:
                 if (
                     self.clock is not None
                     and seconds >= 895
@@ -669,11 +918,11 @@ class DeskWorker:
                 ):
                     self.new_round = now - (900 - seconds)
                 self.clock = seconds
+                self.clock_at = now
                 self.state.update(
                     level=rv.RIFT, seconds_left=seconds, wave=rv.waves(frame)
                 )
 
-            self.clock_at = now
         if (
             now - self.loss_checked >= 1
             and self.target == "rift50"
@@ -727,34 +976,17 @@ class DeskWorker:
             self.stranded=False
         if vis.role(frame) and now - self.last_obs >= 2:
             self.last_obs = now
-            x = rv.skulls(f.reader, frame)
-            if x is not None:
-                previous = self.state.get("skulls")
-                if (
-                    x < 3
-                    and previous == x
-                    and now - self.confirmed_skulls_at <= 6
-                    and in_rift
-                    and self.target == "rift50"
-                    and s["stage"] == "farm"
-                ):
-                    self.fallback("两帧背包确认炼狱头骨不足 3 个，本局结束后转灰 4")
-                    s["route_only"] = not bool(s.get("new_slots"))
-                    f.stash.advance("wait_end")
-                self.state["skulls"] = x
-                self.confirmed_skulls_at = now
-                prior = self.route.pop("await_skull_receipt", None)
-                if isinstance(prior, int):
-                    self.emit(
-                        "入场核验",
-                        "炼狱头骨差额已核实"
-                        if prior - x == 3
-                        else "余额变化与 3 个头骨不一致",
-                        mode="rift50",
-                        before=prior,
-                        after=x,
-                    )
-                    self._save()
+            if f.mode == "rift50" and in_rift and not vis.overlay(frame):
+                x = rv.skulls(f.reader, frame)
+                previous = self.skull_sample
+                self.skull_sample = (x, now) if x is not None else None
+                if (x is not None and previous and previous[0] == x
+                        and now - previous[1] <= 6):
+                    self._record_skull_balance(x)
+                    if x < 3 and self.target == "rift50" and s["stage"] == "farm":
+                        self.fallback("两帧背包确认炼狱头骨不足 3 个，本局结束后转灰 4")
+                        s["route_only"] = not bool(s.get("new_slots"))
+                        f.stash.advance("wait_end")
             grid = vis.bag(frame)
             if (
                 grid
@@ -784,12 +1016,30 @@ class DeskWorker:
         if s["stage"] == "farm" and in_rift:
             self.state.update(phase="裂隙 50 · 战斗", detail="等待定时收取")
 
+    def _needs_gray_log(self, frame):
+        if (not getattr(self,"gray_log_pending",False) or self.target!="gray4"
+                or self.farm.mode!="gray4" or frame is None):
+            return False
+        if vis.combat_log(frame):
+            self.gray_log_pending=False
+            return False
+        return (vis.lava(frame) and not rv.hud(frame) and not vis.overlay(frame)
+                and not vis.role(frame) and frame[380:690:5,210:390:5].mean()<=6)
+
     def priority(self):
         if not self.farm:
             return 0
         stage = self.farm.session["stage"]
         if stage=="recover_gray":
             return 2 if time.monotonic()>=self.recheck_at else 0
+        if stage=="warehouse_chests":
+            job=self.farm.session["chest_job"]
+            # At the end of a batch the shop has closed and no item
+            # operation is outstanding. Hand any due pickup to TBH first.
+            if (job.get("step")=="town" and job.get("settling")
+                    and not job.get("intent") and not job.get("pending_boxes")):
+                return 1
+            return 2
         if self.stranded and stage in ("farm","native"):
             return 2
         if stage in ("hold", "native"):
@@ -800,9 +1050,9 @@ class DeskWorker:
             return 3
         if stage != "farm":
             return 2
-        if self.farm.mode=="rift50" and type(self.route.get("await_skull_receipt")) is int:
+        if daily_chests.pending(self.farm):
             return 2
-        return 2 if self.farm.session.get("chest_check") else 0
+        return int(self._needs_gray_log(self.last_observed))
 
     def _pending(self, kind, **extra):
         self.farm.session["navigation_intent"] = dict(
@@ -826,9 +1076,25 @@ class DeskWorker:
         f = self.farm
         s = f.session
         stage = s["stage"]
+        if (stage == "route_return" and self.target == "rift50" and s.get("route_only")
+                and not s.get("navigation_intent") and not s.get("arrival_walk")):
+            point = rv.arrival_walk(frame)
+            if point:
+                def leaving_spawn():
+                    s["arrival_walk"] = time.time()
+                    f.persist()
+                self.dev.click(point, lambda im: rv.arrival_walk(im) == point, leaving_spawn)
+                self.emit("切图", "雪城入口 · 向勇者纪念碑移动", mode="rift50")
+                pause(2.5)
+                return
         if not rv.hud(frame) and roof(frame):
+            s.pop("arrival_walk", None)
             s.pop("navigation_intent", None)
             f.stash.advance("map" if s.get("route_only") else "sell", returned=True)
+            return
+        if stage == "route_return" and s.get("arrival_walk") and not s.get("navigation_intent"):
+            if time.time() - s["arrival_walk"] > 8:
+                raise Blocked("未核实雪城行走结果，未重复移动")
             return
         if s.get("navigation_intent"):
             intent=s["navigation_intent"]
@@ -922,6 +1188,41 @@ class DeskWorker:
             phase="满包 · 等待本局结算", detail="结算回城，错过后核实新局并按 R"
         )
 
+    def _unload_ground(self,frame):
+        """Explicit resume after a second warning. Do not replay travel or sales."""
+        from .merchant import reviewed_chests
+        f=self.farm
+        s=f.session
+        if (self.target!="gray4" or s.get("previous")!="arrival" or not s.get("returned")
+                or not s.get("ground_checked") or not s.get("merchant_checked")
+                or not s.get("stash_reviewed") or f.last_count!=60 or s.get("no_space")
+                or any(s.get(k) for k in ("pending_deposit","pending_item","pickup_intent",
+                                           "navigation_intent","gate_recheck","stash_plan","repack_start"))):
+            return self._hold("旅行前整理条件不符，保留物品")
+        if vis.lava(frame) and not rv.hud(frame) and not vis.overlay(frame):
+            f.stash.advance("verify_manual")
+            return
+        if f.stash._selected_gray_map(frame):
+            if s.get("repack_map_closed") or not f.stash._selected_gray_map(f.frame()):
+                raise Blocked("等待旅行地图关闭")
+            s["repack_map_closed"]=True
+            f.persist()
+            self.dev.key("M")
+            pause(.85)
+            frame=f.frame()
+        if not recovery.clear_town(frame):
+            raise Blocked("等待旅行受阻后的雪城")
+        self.state.update(phase="旅行前整理",detail="核实本趟未锁定的神话宝箱，原样存仓")
+        plan=reviewed_chests(f)
+        fresh=f.frame()
+        if not plan or not recovery.clear_town(fresh) or roof(fresh)!=roof(frame):
+            return self._hold("缺少本趟新增神话宝箱证据或城镇画面已变")
+        s.pop("stash_reviewed",None)
+        s.pop("stash_pages",None)
+        f.stash.advance("town",stash_plan=plan,repack_start=f.last_count,
+                        repack_receipts=len(s.get("receipts",[])))
+        self.emit("恢复整理",f"复核本趟神话宝箱 {len(plan)} 格，原样入库后补收掉落物",mode=f.mode)
+
     def _ground(self, frame):
         """One town pickup only after the game explicitly blocked travel."""
         from . import merchant
@@ -936,6 +1237,16 @@ class DeskWorker:
             self._hold("旅行前拾取条件未核实或背包仍满")
             return
         self.state.update(phase="旅行前补收",detail="只在游戏提示地面有掉落物时补收一次")
+        if gray and f.stash._selected_gray_map(frame):
+            if intent.get("closed") or not f.stash._selected_gray_map(f.frame()):
+                raise Blocked("等待旅行提示后的地图关闭")
+            intent["closed"]=True
+            f.persist()
+            self.dev.key("M")
+            pause(.8)
+            frame=f.frame()
+            if not recovery.clear_town(frame):
+                raise Blocked("旅行提示后未核实城镇")
         if merchant.shop(frame) or rv.hud(frame) or (vis.overlay(frame) and not merchant.shifted_bag(frame)):
             raise Blocked("等待雪城普通背包")
         if not (vis.role(frame) or merchant.shifted_bag(frame)):
@@ -991,6 +1302,8 @@ class DeskWorker:
             return
         s.pop("pickup_intent",None)
         s["ground_checked"]=True
+        if gray:
+            s["ground_receipts"]=len(s.get("receipts",[]))
         f.persist()
         self.dev.key("I")
         pause(.55)
@@ -1017,10 +1330,13 @@ class DeskWorker:
         if rv.hud(frame) and intent.get("kind") in ("进入50", "穿过传送门"):
             f.evidence_frame("rift-reentry", frame)
             s.pop("navigation_intent", None)
-            self.route["await_skull_receipt"] = intent.get("before")
+            before = intent.get("before")
+            if type(before) is int:
+                self.route.setdefault("skull_balance", {"balance": before, "clears": 0})
+            self.skull_sample = None
             self._save()
-            self.state["skulls"] = None
-            self.emit("入场", "已核实 T50 新局，扣费待背包复核", mode="rift50")
+            self.state["skulls"] = before if type(before) is int else None
+            self.emit("入场", "已核实 T50 新局", mode="rift50")
             if not s.get("route_only"):
                 f.stash.finish_arrival(frame)
             self.arrived("rift50")
@@ -1102,6 +1418,10 @@ class DeskWorker:
                 return
             if not panel["selected"]:
                 p = panel["row"]
+                # The final zero makes the template match 30 as well as 50.
+                # A rejected candidate still needs list navigation, not a click.
+                if p and not rv.tier50_label(frame, f.reader, p):
+                    p = None
                 if not p:
                     dx, dy = panel["origin"]
                     bounds = rv.list_bounds(frame, f.reader, (dx, dy))
@@ -1109,18 +1429,22 @@ class DeskWorker:
                         raise Blocked("缺少可见层级范围，暂停列表滚动")
                     if bounds[0] <= 50 <= bounds[1]:
                         raise Blocked("可见列表内的层级 50 标签待核")
-                    if s.get("scrolls", 0) >= 20:
-                        self._hold("裂隙列表定位超过 20 次")
+                    s["stationary"] = (s.get("stationary", 0) + 1
+                                       if list(bounds) == s.get("last_bounds") else 0)
+                    s["last_bounds"] = list(bounds)
+                    if s["stationary"] >= 3 or s.get("scrolls", 0) >= 24:
+                        self._hold(f"裂隙列表停留在 {bounds[0]}–{bounds[1]} 层，未提交选层")
                         return
                     s["scrolls"] = s.get("scrolls", 0) + 1
                     f.persist()
-                    self.dev.scroll((817 + dx, 287 + dy), -3 if bounds[1] < 50 else 3)
+                    distance = min(abs(50-bounds[0]), abs(50-bounds[1]))
+                    steps = 3 if distance > 8 else 1
+                    self.dev.scroll((817 + dx, 287 + dy), -steps if bounds[1] < 50 else steps)
                     pause(0.35)
                     return
                 def row50(im):
                     panel_now = rv.entry(im) or {}
-                    text, score = rv.line(f.reader, im, (p[0]-35, p[1]-12, 70, 24), "bright")
-                    return panel_now.get("row") == p and text == "层级50" and score >= .93
+                    return panel_now.get("row") == p and rv.tier50_label(im, f.reader, p)
                 self.dev.click(p, row50)
                 pause(.4)
                 return
@@ -1162,11 +1486,16 @@ class DeskWorker:
             return
         from . import merchant
         shifted=merchant.shifted_bag(frame)
-        if shifted or (vis.role(frame) and not vis.overlay(frame)):
+        standalone=rv.login_bag(frame)
+        if shifted or standalone or (vis.role(frame) and not vis.overlay(frame)):
             def balance(im):
                 if merchant.shop(im) or rv.hud(im) or rv.entry(im):
                     return None
-                if shifted:
+                if standalone:
+                    if not rv.login_bag(im) or not roof(im) or vis.overlay(im):
+                        return None
+                    im=rv.login_bag_view(im)
+                elif shifted:
                     if (not merchant.shifted_bag(im) or not roof(im)
                             or (im[350:715:4,500:1170:4,2]>18).mean()>.05):
                         return None
@@ -1178,7 +1507,8 @@ class DeskWorker:
             pause(.2)
             if count is None or balance(f.frame())!=count:
                 raise Blocked("等待读取炼狱头骨余额")
-            self.state["skulls"] = count
+            self._record_skull_balance(count)
+            s.pop("gate_inventory_requested", None)
             self.dev.key("I")
             pause(0.4)
             if count < 3:
@@ -1191,6 +1521,10 @@ class DeskWorker:
         if not roof(frame):
             raise Blocked("等待雪城或裂隙选层面板")
         if "gate_balance" not in s:
+            if s.get("gate_inventory_requested") or vis.overlay(frame):
+                raise Blocked("等待角色面板确认，未重复发送背包按键")
+            s["gate_inventory_requested"]=True
+            f.persist()
             self.dev.key("I")
             pause(0.5)
             return
@@ -1304,6 +1638,13 @@ class DeskWorker:
         if stage in ("hold", "native"):
             return False
         frame = f.frame()
+        if stage=="warehouse_chests":
+            from .chest_job import step
+            return step(self,frame)
+        if stage=="farm" and daily_chests.pending(f) and (s.get("field_burst") or {}).get("intent"):
+            from .chest_burst import field_boxes
+            field_boxes(f)
+            return False
         if stage=="recover_gray":
             recovery.step(self,frame)
             return False
@@ -1341,6 +1682,9 @@ class DeskWorker:
         if stage in ("route_return", "wait_end", "wait_town"):
             self._return(frame)
             return False
+        if stage == "unload_ground":
+            self._unload_ground(frame)
+            return False
         if stage == "ground":
             self._ground(frame)
             return False
@@ -1365,43 +1709,22 @@ class DeskWorker:
         if stage != "farm":
             f.stash.step()
             return False
-        prior = self.route.get("await_skull_receipt")
-        if f.mode=="rift50" and type(prior) is int:
-            from . import merchant
-            shifted=merchant.shifted_bag(frame)
-            if (not shifted and (not rv.hud(frame) or vis.overlay(frame))
-                    or rv.win(frame) or merchant.shop(frame) or roof(frame)):
-                raise Blocked("等待重进 50 层后核对余额")
-            opened = not vis.role(frame) and not shifted
-            if opened:
-                self.dev.key("I")
-                pause(.55)
-            first=f.frame()
-            pause(.28)
-            second=f.frame()
-            right=merchant.shifted_bag(first) and merchant.shifted_bag(second)
-            if right and not merchant.shop(second):
-                first_bag,second_bag=merchant.translated(first),merchant.translated(second)
-            else:
-                first_bag,second_bag=first,second
-            x=rv.skulls(f.reader,first_bag)
-            if x is None or not (right or rv.hud(second)) or rv.skulls(f.reader,second_bag)!=x:
-                raise Blocked("重进后头骨余额未稳定")
-            f.evidence_frame("entry-balance", second)
-            self.state["skulls"]=x
-            self.confirmed_skulls_at=time.monotonic()
-            self.route.pop("await_skull_receipt")
-            self._save()
-            self.emit("入场核验", "炼狱头骨差额已核实" if prior-x==3 else "余额差额待核",
-                      before=prior,after=x,mode="rift50")
-            if opened or right:
-                self.dev.key("I")
-                pause(.38)
-            return False
         if not pickup and not s.get("chest_check"):
+            # A town recovery can postpone pickup by ten minutes. Start the
+            # combat log immediately, independently of inventory and Space.
+            if self._needs_gray_log(frame):
+                if not f.trusted:
+                    f.check_map()
+                    self.state.update(level=TARGET)
+                if self._needs_gray_log(f.frame()):
+                    self.gray_log_pending=False
+                    self.dev.key("C")
+                    pause(.8)
+                    if vis.combat_log(f.frame()):
+                        self.emit("战斗日志","已恢复灰 4 通关记录",mode=f.mode)
             return False
         from . import right_bag, merchant
-        if (merchant.shifted_bag(frame) and s.get("restore_panels") is not None
+        if (right_bag.present(frame) and s.get("restore_panels") is not None
                 and not merchant.shop(frame) and not roof(frame)
                 and vis.combat_log(frame) and vis.repeat(frame)):
             self.dev.key("I")
@@ -1413,12 +1736,19 @@ class DeskWorker:
             s["restore_panels"] = {"bag": vis.role(frame), "log": vis.combat_log(frame)}
             f.persist()
         old = f.last_pick
+        previous_bag = f.last_frame
         f.due = bool(pickup)
         witnessed=time.monotonic() if f.battlefield(frame) and not vis.overlay(frame) else None
         f.step()
-        if (witnessed is not None and f.last_pick==old and f.session["stage"]=="farm"
-                and merchant.shifted_bag(f.frame())):
-            right_bag.process(f,witnessed,pickup)
+        if witnessed is not None and f.last_pick == old and f.session["stage"] == "farm":
+            shifted_frame = f.frame()
+            if right_bag.present(shifted_frame):
+                right_bag.process(f, witnessed, pickup)
+                if (f.mode == "rift50" and f.last_frame is not None
+                        and f.last_frame is not previous_bag and right_bag.visible(shifted_frame)):
+                    balance = rv.skulls(f.reader, right_bag.view_of(shifted_frame))
+                    if balance is not None and rv.skulls(f.reader, f.last_frame) == balance:
+                        self._record_skull_balance(balance)
         self.state.update(bag_used=f.last_count, hold=f.session["stage"] == "hold")
         if f.last_count == 60 and f.session["stage"] == "farm":
             f.stash.advance("full")
@@ -1431,17 +1761,22 @@ class DeskWorker:
         ):
             im = f.frame()
             if f.battlefield(im):
-                balance = rv.skulls(f.reader, im)
+                balance = None if vis.overlay(im) else rv.skulls(f.reader, im)
                 if balance is not None:
-                    self.state["skulls"] = balance
-                    self.confirmed_skulls_at = time.monotonic()
-                    if balance < 3:
+                    first = f.last_frame
+                    verified = (
+                        first is not None and first is not previous_bag and first is not im
+                        and f.battlefield(first) and not vis.overlay(first)
+                        and rv.skulls(f.reader, first) == balance
+                    )
+                    if balance < 3 and not verified:
                         pause(0.18)
                         check = f.frame()
-                        if (
-                            f.battlefield(check)
-                            and rv.skulls(f.reader, check) == balance
-                        ):
+                        verified = (f.battlefield(check) and not vis.overlay(check)
+                                    and rv.skulls(f.reader, check) == balance)
+                    if verified:
+                        self._record_skull_balance(balance)
+                        if balance < 3:
                             self.fallback("已核实炼狱头骨不足 3 个，本局结束后转灰 4")
                             s["route_only"] = not bool(s.get("new_slots"))
                             f.stash.advance("wait_end")

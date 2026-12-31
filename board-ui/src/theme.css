@@ -1,0 +1,237 @@
+:root {
+  --font:
+    'Mona Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', 'Segoe UI Variable',
+    system-ui, sans-serif;
+  --display: var(--font);
+  --base: #f3f5f6;
+  --sidebar: #fafbfb;
+  --panel: #fff;
+  --raised: #f1f4f5;
+  --hover: #e7eeef;
+  --border: #2439421d;
+  --line: #24394217;
+  --text: #182327;
+  --body: #344347;
+  --muted: #536469;
+  --dim: #5d6b70;
+  --accent: #076c70;
+  --bright: #015b60;
+  --action: #066b70;
+  --on-action: #fff;
+  --tint: #dcf1ef;
+  --nav-fill: #dcefed;
+  --nav-label: #075d60;
+  --nav-icon: #67767a;
+  --text-secondary: #35474b;
+  --mint: #097050;
+  --lightgreen: #ddf6e9;
+  --green: #07633e;
+  --red: #b83533;
+  --orange: #8e510f;
+  --soft: #ffffffb5;
+  --pop: #fff;
+  --shade: 0 2px 3px #193f4605, 0 5px 14px #193f4605;
+  --grade-orange: #a84907;
+  --grade-gold: #855300;
+  --grade-green: #346e17;
+  --grade-blue: #1d5fa4;
+  --grade-violet: #71429d;
+  --grade-pink: #9b2c68;
+  --grade-teal: #086570;
+  --grade-red: #a2382c;
+  --veil: #10202a42;
+  --input-border: #192d362a;
+  --switch-bg: #849195;
+  --toggle: #088465;
+  --warning: color-mix(in srgb, var(--orange) 10%, var(--panel));
+  --elevation: 0 14px 55px #122d3726, 0 3px 10px #21333710;
+  --segmented-shadow: 0 1px 3px #1d43471c, inset 0 0 0 1px #233a4608;
+  --segmented-active: var(--panel);
+  --radius: 16px;
+  --gutter: 16px;
+  --pad: clamp(20px, 2.15vw, 34px);
+  --side: 210px;
+  --ease-out: cubic-bezier(0.22, 0.75, 0.25, 1);
+  --spring: cubic-bezier(0.24, 0.84, 0.25, 1.18);
+  --duration: 180ms;
+  color-scheme: light;
+  font: 14px/1.52 var(--font);
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+:root[data-look='dark'] {
+  --base: #111618;
+  --sidebar: #171d20;
+  --panel: #1c2326;
+  --raised: #242d31;
+  --hover: #303b40;
+  --border: #d9ecec1a;
+  --line: #d9eded16;
+  --text: #f2f6f6;
+  --body: #d8e3e5;
+  --muted: #afbec2;
+  --dim: #9babaf;
+  --accent: #64d8c9;
+  --bright: #90ebdd;
+  --action: #71dcce;
+  --on-action: #0b312e;
+  --mint: #6be2b2;
+  --lightgreen: #1a4034;
+  --green: #7de4b0;
+  --red: #ff9990;
+  --tint: #193c3c;
+  --soft: #364347cb;
+  --pop: #252e31;
+  --shade: 0 4px 16px #040e1210;
+  --nav-fill: #1d4140;
+  --nav-label: #8de7db;
+  --nav-icon: #9caeb3;
+  --orange: #ffc477;
+  --text-secondary: #c5d4d7;
+  --grade-orange: #ffa875;
+  --grade-gold: #f4d47d;
+  --grade-green: #a1dc74;
+  --grade-blue: #83c1ff;
+  --grade-violet: #cfacf9;
+  --grade-pink: #fb98be;
+  --grade-teal: #76e6e9;
+  --grade-red: #ff9788;
+  --veil: #050d109e;
+  --input-border: #e9f2f229;
+  --switch-bg: #617076;
+  --toggle: #138966;
+  --elevation: 0 12px 46px #0005, 0 2px 6px #0002;
+  --segmented-shadow: 0 2px 3px #0002, inset 0 0 0 1px #defaff0a;
+  --segmented-active: #3d4a4f;
+  color-scheme: dark;
+}
+.appearance-switch {
+  display: inline-flex;
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  padding: 3px;
+  background: color-mix(in srgb, var(--nav-icon) 12%, transparent);
+  border-radius: 11px;
+}
+.appearance-switch button {
+  height: 29px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  gap: 6px;
+  font-weight: 520;
+  color: var(--muted);
+  border-radius: 8px;
+}
+.appearance-switch button[aria-pressed='true'],
+.section-tabs button:is([aria-current='page'], [aria-pressed='true']) {
+  color: var(--accent);
+  background: var(--segmented-active);
+  box-shadow: var(--segmented-shadow);
+  font-weight: 620;
+}
+:root[data-look='dark'] .section-tabs button:is([aria-current='page'], [aria-pressed='true']) {
+  color: var(--text);
+}
+.tools .appearance-switch {
+  --option: 36px;
+}
+.tools .appearance-switch button {
+  width: var(--option);
+  padding: 0;
+}
+.tools .appearance-switch button[aria-pressed='true'] {
+  background: transparent;
+  color: var(--accent);
+  box-shadow: none;
+}
+.tools .appearance-switch::before {
+  content: '';
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: var(--option);
+  border-radius: 8px;
+  background: var(--segmented-active);
+  box-shadow: var(--segmented-shadow);
+  z-index: -1;
+  transition: transform 230ms var(--spring);
+}
+.tools .appearance-switch:has([data-mode='dark'][aria-pressed='true'])::before {
+  transform: translateX(100%);
+}
+.tools .appearance-switch:has([data-mode='system'][aria-pressed='true'])::before {
+  transform: translateX(200%);
+}
+.tools .appearance-switch span {
+  display: none;
+}
+.appearance-switch svg {
+  transition: transform var(--duration) var(--spring);
+}
+.appearance-switch button:hover svg {
+  transform: scale(1.08);
+}
+.appearance-switch [data-mode='light']:hover svg {
+  transform: rotate(28deg);
+}
+:root [data-sonner-toaster][data-sonner-theme] {
+  --normal-bg: var(--pop);
+  --normal-text: var(--text);
+  --normal-border: var(--input-border);
+  --success-text: var(--mint);
+  --success-bg: var(--lightgreen);
+  --success-border: color-mix(in srgb, var(--mint) 20%, var(--panel));
+  --info-text: var(--nav-label);
+  --info-bg: var(--tint);
+  --info-border: color-mix(in srgb, var(--accent) 20%, var(--panel));
+  --warning-text: var(--orange);
+  --warning-bg: var(--warning);
+  --warning-border: color-mix(in srgb, var(--orange) 20%, var(--panel));
+  --error-text: var(--grade-red);
+  --error-bg: color-mix(in srgb, var(--red) 7%, var(--panel));
+  --error-border: color-mix(in srgb, var(--red) 20%, var(--panel));
+  font-family: var(--font);
+}
+
+@media (max-width: 1100px) {
+  .tools .appearance-switch {
+    --option: 32px;
+  }
+  .tools .search-trigger {
+    width: 181px;
+  }
+  header .tools {
+    gap: 6px;
+  }
+}
+@media (max-width: 920px) {
+  .tools .search-trigger > span,
+  .tools .search-trigger > kbd {
+    display: none;
+  }
+  .tools .search-trigger {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+@media (max-width: 580px) {
+  .pref-row .appearance-switch button {
+    padding: 0 7px;
+  }
+  .pref-row .appearance-switch svg {
+    display: none;
+  }
+  header:has(.appearance-switch) {
+    flex-wrap: wrap;
+    padding-block: 10px;
+  }
+  header .tools {
+    flex-wrap: wrap;
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .tools .appearance-switch {
+    margin-right: auto;
+  }
+}

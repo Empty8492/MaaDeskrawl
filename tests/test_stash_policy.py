@@ -54,6 +54,19 @@ class StashPolicyTests(unittest.TestCase):
             with self.subTest(name=name, kind=kind):
                 self.assertIsNone(stash_category(name, kind))
 
+    def test_stash_anti_aliasing_requires_exact_action_and_icon(self):
+        from deskrawl.stash_policy import _deposit_action
+        frame = np.zeros((145, 260, 3), np.uint8)
+        icon = vis.template("deposit-one")
+        h, w = icon.shape[:2]
+        x, y = 80 - w // 2, 80 - h // 2
+        frame[y:y+h, x:x+w] = icon
+        with patch.object(vis, "locate", return_value=(.895, (80, 80))):
+            self.assertTrue(_deposit_action(frame, 25, 119, "存入仓库"))
+            self.assertFalse(_deposit_action(frame, 25, 119, "存人仓库"))
+            self.assertFalse(_deposit_action(frame, 35, 119, "存入仓库"))
+            self.assertFalse(_deposit_action(np.zeros_like(frame), 25, 119, "存入仓库"))
+
     def test_reads_hovered_card_not_the_equipped_comparison(self):
         reader = LootReader()
         cases = [

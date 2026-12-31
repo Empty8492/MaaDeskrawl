@@ -7,7 +7,9 @@ import traceback
 import cv2
 from .automation import ROOT, GAMES, Journal, config, atomic, locked, read, stamp
 from .device import Device, Blocked, USER, idle_seconds, save
+from . import focus
 from .focus import Lease, FocusUnavailable
+from .tbh_inventory import ScanDrift
 
 EXE = {"deskrawl":"Deskrawl","tbh":"TaskBarHero"}
 
@@ -126,6 +128,20 @@ class Stream(threading.Thread):
         if game=="tbh":self.worker.free_limit=settings["tbh_free"]
         self.mode=settings[game+"_mode"]
         self.worker.observe(self.dev.frame(),self.mode)
+        if game=="deskrawl" and entry.get("chest_request"):
+            from .chest_job import start
+            result=None
+            with locked(ROOT):
+                fresh=config(ROOT)
+                wanted=fresh[game]
+                if (wanted.get("chest_request")==entry["chest_request"] and wanted["enabled"]
+                        and not wanted["paused"] and wanted["session"]==entry["session"]
+                        and fresh["settings"]["deskrawl_mode"]=="gray4"):
+                    result=start(self.worker,entry["chest_request"])
+                    wanted.pop("chest_request")
+                    atomic(ROOT/"config.json",fresh)
+            if result:
+                self.emit("仓库开箱",result)
         self.scan_count+=1
         self.state=dict(self.worker.state)
         self.hold=bool(self.state.get("hold"))
@@ -150,6 +166,7 @@ class Stream(threading.Thread):
         batch=self.runner.lease
         if not self.runner.allowed(self.dev):return
         batch.take(self.dev)
+        self.error=""
         if not self.runner.cycle or self.runner.previous!=self.game:
             self.runner.journal.record(self.game,"前台核验","取得输入权限",pickup=self.pending)
         if self.pending:
@@ -210,6 +227,16 @@ class Stream(threading.Thread):
                 self.error=str(exc)
                 if self.runner.lease.interrupted or (self.dev and not self.runner.allowed(self.dev)):
                     self.not_before=time.monotonic()+2
+                elif (acting and self.game=="tbh" and self.worker
+                      and (isinstance(exc,ScanDrift) or str(exc)=="滚动位置不属于当前游戏")
+                      and (not self.worker.s.get("pending") or (
+                            self.worker.s["pending"].get("operation")=="开箱"
+                            and self.worker.s["pending"].get("bag_snapshot")))
+                      and not self.worker.s.get("fill_sent") and self.worker.s.get("stage") in ("idle","scan")):
+                    # Preflight or a saved post-Space receipt can be rescanned.
+                    # Recovery never replays Space or changes an item transaction.
+                    self.error=str(exc)+" · 稍后重新扫描"
+                    self.not_before=time.monotonic()+30
                 elif acting:
                     self.not_before=time.monotonic()+6
                     self.failed+=1
@@ -255,7 +282,9 @@ class Scheduler:
         self.shutdown=threading.Event()
         self.interrupt=threading.Event()
         self.journal=Journal(ROOT)
-        self.lease=Lease(self.allowed)
+        self.lease=Lease(self.allowed,release_allowed=self.release_allowed)
+        self.system_wait=set()
+        self.system_check_at=0
         self.streams={g:Stream(self,g) for g in GAMES}
         self.active=None
         self.opened=False
@@ -264,12 +293,38 @@ class Scheduler:
         self.wait_until=0
         self.cycle=set()
         self.batch_since=0
+        self.batch_policy=None
         self.previous=None
         self.released=0
 
+    @staticmethod
+    def input_policy(settings):
+        return settings['focus'],settings['idle_seconds']
+
+    def release_allowed(self):
+        """Do not steal focus back after a stop, pause, or change of session."""
+        if self.shutdown.is_set() or self.interrupt.is_set():return False
+        if USER.GetAsyncKeyState(0x7B)&0x8001:
+            self.interrupt.set()
+            return False
+        try:
+            c=config(ROOT)
+            if not c['settings']['restore'] or self.batch_policy!=self.input_policy(c['settings']):
+                return False
+            for name in self.cycle:
+                entry=c[name]
+                stream=self.streams[name]
+                if (not entry['enabled'] or entry['paused']
+                        or stream.sign!=(entry['session'],entry.get('resume_token'))
+                        or c['settings'][name+'_mode']!=stream.mode):
+                    return False
+            return True
+        except (ValueError,OSError):
+            return False
+
     def allowed(self,dev):
         if not dev or self.shutdown.is_set() or self.interrupt.is_set():return False
-        if USER.GetAsyncKeyState(0x7B)&0x8000:
+        if USER.GetAsyncKeyState(0x7B)&0x8001:
             self.interrupt.set()
             return False
         s=self.active
@@ -277,6 +332,7 @@ class Scheduler:
         try:
             c=config(ROOT)
             e=c[s.game]
+            if self.batch_policy!=self.input_policy(c["settings"]):return False
             return (e['enabled'] and not e['paused'] and e["session"]==s.sign[0] and
                     e.get("resume_token")==s.sign[1] and c["settings"][s.game+"_mode"]==s.mode)
         except (ValueError,OSError):
@@ -284,6 +340,9 @@ class Scheduler:
 
     def publish(self,c,**extra):
         data={g:s.view(c) for g,s in self.streams.items()}
+        for game in self.system_wait:
+            if c[game]["enabled"] and not c[game]["paused"] and not data[game].get("hold"):
+                data[game].update(phase="等待系统对话框",detail="请手动处理系统弹窗，关闭后空闲时自动继续")
         data.update(pid=os.getpid(),started_at=self.started,updated_at=stamp(),
                     owner=self.active.game if self.active else None)
         data.update(extra)
@@ -300,7 +359,33 @@ class Scheduler:
         self.opened=False
         self.previous=None
         self.cycle.clear()
+        self.batch_policy=None
         self.released=time.monotonic()
+
+    def wait_for_system_dialog(self,tasks,now):
+        """Keep due work intact, and report once per blocked game, not on every scan."""
+        if self.system_wait and now<self.system_check_at:
+            return True
+        if not self.system_wait and not tasks:
+            return False
+        # Lease.begin/take/check also check immediately, including while switching.
+        if now<self.system_check_at:
+            return False
+        self.system_check_at=now+1
+        if focus.system_dialog_open():
+            if self.opened:
+                self.lease.interrupted=True
+                self.release()
+            for game in tasks.keys()-self.system_wait:
+                self.journal.record(game,"等待前台","系统对话框仍可见，保留待处理任务，不发送键鼠")
+                self.system_wait.add(game)
+            return True
+        if self.system_wait:
+            for game in self.system_wait:
+                self.journal.record(game,"前台恢复","系统对话框已消失，重新核对空闲时间和游戏现场")
+                self.streams[game].not_before=0
+            self.system_wait.clear()
+        return False
 
     def tick(self,c):
         now=time.monotonic()
@@ -316,6 +401,7 @@ class Scheduler:
         tasks={g:s.task for g,s in self.streams.items()
                if s.task and c[g]["enabled"] and not c[g]["paused"] and not s.hold and
                (g not in self.cycle or s.task[0]>1)}
+        if self.wait_for_system_dialog(tasks,now):return
         name=choose(tasks,self.previous)
         if not name:
             if self.opened:self.release()
@@ -334,6 +420,7 @@ class Scheduler:
                 self.wait_until=now+.6
                 return
             self.batch_since=now
+            self.batch_policy=self.input_policy(settings)
             self.opened=True
         s=self.active=self.streams[name]
         s.done.clear()

@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, PackageOpen } from 'lucide-react'
 import { gameNames, type Game, type LootRow } from './model'
 import { includedLoot, lootCount, lootName, lootQuality } from './lootModel'
 import { LootMarketPrice } from './LootDetail'
@@ -9,7 +9,10 @@ export default function LootRecent({ rows, go, game }: { rows: LootRow[]; go: Go
   return (
     <section className="panel loot-preview">
       <div className="between">
-        <h2>最近收获</h2>
+        <h2>
+          <PackageOpen size={18} aria-hidden="true" />
+          最近收获
+        </h2>
         <Jump label="收获明细" onClick={() => go({ page: 'loot', game })} />
       </div>
       {recent.length ? (

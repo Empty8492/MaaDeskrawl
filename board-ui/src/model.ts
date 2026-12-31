@@ -13,8 +13,21 @@ export type Page =
   | 'tbh'
 export type Section = Page | 'preview' | 'pickups' | 'totals'
 export type DateSpan = { from?: string; to?: string }
-export type Prefs = { quiet: boolean; compact: boolean; collapsed: boolean; interval: number }
-export const defaults: Prefs = { quiet: false, compact: false, collapsed: false, interval: 2 }
+export type Appearance = 'light' | 'dark' | 'system'
+export type Prefs = {
+  quiet: boolean
+  compact: boolean
+  collapsed: boolean
+  interval: number
+  appearance: Appearance
+}
+export const defaults: Prefs = {
+  quiet: false,
+  compact: false,
+  collapsed: false,
+  interval: 2,
+  appearance: 'system',
+}
 export const pages: Record<Page, string> = {
   home: '双游戏总览',
   deskrawl: '桌面破坏神',
@@ -167,7 +180,9 @@ export const modeNames: Record<Mode, string> = {
 export const gameNames: Record<Game, string> = { deskrawl: '桌面破坏神', tbh: 'Task Bar Hero' }
 export type AutomationSettings = {
   deskrawl_minutes: number
+  deskrawl_auto_chests: boolean
   tbh_minutes: number
+  tbh_auto_corrode: boolean
   immediate: boolean
   tbh_free: number
   idle_seconds: number
@@ -179,7 +194,9 @@ export type AutomationSettings = {
 }
 export const automationDefaults: AutomationSettings = {
   deskrawl_minutes: 10,
+  deskrawl_auto_chests: false,
   tbh_minutes: 10,
+  tbh_auto_corrode: false,
   immediate: true,
   tbh_free: 14,
   idle_seconds: 50,
@@ -189,8 +206,32 @@ export const automationDefaults: AutomationSettings = {
   deskrawl_mode: 'rift50',
   tbh_mode: 'plague20',
 }
+export const deskrawlAutoChestDetail =
+  '灰 4 和裂隙 50 只开本趟新增的普通、银色、黄金（金色）免费宝箱。只标最少件数时跳过。关闭后仍拾取并原样存仓。神话宝箱始终原样入库。'
+const tbhCorrodeThenStore = '按游戏筛选批量腐蚀全背包中符合条件的物品，再按原流程入库。'
+const tbhStoreDirectly = '将背包现有物品按原流程直接入库。'
+export const tbhAutoCorrodeDetail = `开启时${tbhCorrodeThenStore}关闭时${tbhStoreDirectly}`
+export function tbhStorageDetail(free: number, autoCorrode?: boolean) {
+  const threshold = `背包剩 ${free} 格或更少时，`
+  if (typeof autoCorrode !== 'boolean') return threshold + '触发背包整理。当前无法读取 TBH 的自动腐蚀设置。'
+  return threshold + (autoCorrode ? tbhCorrodeThenStore : tbhStoreDirectly)
+}
+export type WarehouseChestJob = {
+  active: boolean
+  phase?: string
+  detail?: string
+  page?: number
+  batch?: number
+  taken?: number
+  opened?: number
+  sold?: number
+  salvaged?: number
+  stored?: number
+  skipped?: number
+}
 export type AutomationState = State & {
   enabled?: boolean
+  hold?: boolean
   paused?: boolean
   mode?: Mode
   level?: string | number
@@ -201,6 +242,7 @@ export type AutomationState = State & {
   last_pick?: number
   failures?: number
   chests?: string[]
+  chest_job?: WarehouseChestJob
 }
 export type AutomationEvent = Timed & {
   game: Game
@@ -350,10 +392,15 @@ export function activity(data: Data, game: 'gray' | 'tbh') {
   const gray = game === 'gray'
   const automation = data.automation?.[gray ? 'deskrawl' : 'tbh']
   if (automation?.enabled) {
+    if (automation.hold) return { title: '等待核对', tone: 'paused' }
     if (automation.paused) return { title: '已暂停', tone: 'paused' }
     if (automation.passive) return { title: '原生续战', tone: 'paused' }
-    if (automation.stale || /异常|待核|等待|暂停/.test(automation.phase || ''))
+    if (automation.stale || /异常|待核|需核对|暂停/.test(automation.phase || ''))
       return { title: '等待核对', tone: 'paused' }
+    const detail = automation.detail || ''
+    if (/系统未授予游戏前台|占用前台|等待游戏前台|系统对话框/.test(detail))
+      return { title: '等待前台', tone: 'paused' }
+    if (/等待空闲|等待电脑空闲/.test(detail)) return { title: '等待空闲', tone: 'paused' }
     return { title: '运行中', tone: 'ok' }
   }
   const status = gray ? data.status : data.observer
@@ -397,6 +444,7 @@ export type AutomationAction = 'start' | 'pause' | 'resume' | 'stop'
 export type AutomationCommand = `${AutomationAction}-${Game | 'both'}`
 export type Command =
   | AutomationCommand
+  | 'warehouse-chests-deskrawl'
   | 'pause-gray'
   | 'resume-gray'
   | 'stop-gray'

@@ -16,13 +16,21 @@ import numpy as np
 
 from .device import DATA, USER, Device, Blocked, save
 from .control import STORAGE_VERSION
-from . import vision as vis
+from . import daily_chests, vision as vis
 from .ledger import Ledger
 from .lootreader import LootReader
 from .mapnav import analyze
 from .runreader import RunReader
 
 TARGET='炼狱 · 灰烬之冠 4'
+
+def pickup_observations(app):
+    """Capture the log during a single Space press while the seven rows scroll."""
+    frames=[]
+    for delay in (.08,.19,.28):
+        pause(delay)
+        frames.append(app.frame())
+    return frames
 
 def stamp():
     return datetime.now().astimezone().isoformat(timespec='seconds')
@@ -165,9 +173,9 @@ class Farm:
         self.dev.key('SPACE')
         self.last_pick=time.monotonic()
         self.after_pickup_key()
-        pause(.55)
-        after=self.frame()
-        observed=after
+        intermediate=pickup_observations(self)
+        observed=intermediate[-1]
+        after=observed
         after,grid=self.read_bag(after)
         if grid is None or grid.count is None or vis.counter(after,self.reader)!=grid.count:
             pause(.42)
@@ -175,14 +183,14 @@ class Farm:
             after,grid=self.read_bag(after)
             if grid is None or grid.count is None or vis.counter(after,self.reader)!=grid.count:return
         if grid.count<count:return
-        self.record_harvest(im,after,observed=observed)
+        self.record_harvest(im,after,observed=observed,log_frames=[im,*intermediate,after])
         self.last_frame=after
         self.last_grid=grid
         self.last_count=grid.count
         self.persist()
 
     def harvest_rows(self,before,after,*,raw_before=None,observed=None,shifted=False,
-                     replacement=None,label=None):
+                     replacement=None,label=None,log_frames=None):
         from . import desk_harvest as harvest, merchant
         initial=before if raw_before is None else raw_before
         display=after if observed is None else observed
@@ -193,21 +201,29 @@ class Farm:
         if not (self.evidence/(label+"-before.png")).exists():
             self.evidence_frame(label+"-before",initial)
         self.evidence_frame(label+"-after",display)
-        normalized=lambda f: merchant.translated(f) if shifted else f
+        from .right_bag import view_of
+        normalized=lambda f: view_of(f) if shifted else f
         if not np.array_equal(normalized(display)[736:1068,462:956],after[736:1068,462:956]):
             # stable_bag can remove a healing overlay using later frames.
             save(self.evidence/(label+"-stable-bag.png"),after[736:1068,462:956])
-        until=time.monotonic()+7
-        def detail(slot,expected):
-            if time.monotonic()>=until:
-                return None
-            try:
-                return self.hover_harvest_detail(slot,expected,after,shifted=shifted,label=label)
-            except Blocked:
-                # The raw pickup pair remains sufficient to publish the receipt.
-                return None
-        return harvest.reconcile(before,after,self.reader,raw_before=initial,observed=display,
-                                 detail=detail,evidence=evidence,replacement=replacement)
+        if replacement is not None:
+            # The legacy free-chest flow can reuse the original cell. This
+            # path has a separate receipt and cannot use pickup slot semantics.
+            return harvest.reconcile(before,after,self.reader,raw_before=initial,observed=display,
+                                     evidence=evidence,replacement=replacement)
+        crops=[harvest.log_panel(frame) for frame in (log_frames or [initial,display])]
+        metadata={"version":1,"frames":[],"allow_log_only":log_frames is not None}
+        for i,crop in enumerate(crops):
+            name=f"{label}-log-{i}.png" if crop is not None else None
+            if name is not None:
+                save(self.evidence/name,crop)
+            metadata["frames"].append(name)
+        audit={}
+        rows=harvest.reconcile_log(before,after,self.reader,crops,raw_before=initial,
+                                   observed=display,evidence=evidence,audit=audit,
+                                   allow_log_only=metadata["allow_log_only"])
+        write_atomic(self.evidence/(label+"-log.json"),dict(metadata,report=audit))
+        return rows
 
     def hover_harvest_detail(self,slot,expected,after,*,shifted,label):
         from . import desk_harvest as harvest, merchant
@@ -302,15 +318,14 @@ class Farm:
                     return
                 if result:self.db.refine_item(key,slot,result)
 
-    def record_harvest(self,before,after,*,raw_before=None,observed=None,shifted=False):
+    def record_harvest(self,before,after,*,raw_before=None,observed=None,shifted=False,log_frames=None):
         old,new=(vis.scan_grid(f,499,767) for f in (before,after))
         if old.count is None or new.count is None or new.count<old.count:return []
-        items=self.harvest_rows(before,after,raw_before=raw_before,observed=observed,shifted=shifted)
-        key=None
+        items=self.harvest_rows(before,after,raw_before=raw_before,observed=observed,
+                                shifted=shifted,log_frames=log_frames)
         if items:
-            key=self.add_batch(old.count,new.count,items,after,vis.new_slots(old,new),
-                               prior=before,shifted=shifted,accounted=True)
-        self.refine_pending_held(exclude_key=key)
+            self.add_batch(old.count,new.count,items,after,vis.new_slots(old,new),
+                           prior=before,shifted=shifted,accounted=True)
         return items
 
     def by_hover(self,grid,added,news):
@@ -361,6 +376,9 @@ class Farm:
         if used<old or (used==old and not (accounted and items)):return
         if accounted:
             stack_changes={str(r["slot"]):r["count"] for r in items if r.get("stacked")}
+            if prior is not None and any(r.get("source") in ("游戏日志","背包差异") for r in items):
+                from .desk_harvest import changes
+                stack_changes={str(i+1):n for i,(stacked,n) in changes(prior,img,self.reader).items() if stacked}
         intent=self.session.get("pickup_intent")
         key=f"{self.session['id']}-{self.session.get('batch',0)}-{old}-{used}"
         if intent and intent.get("batch_key"):
@@ -397,8 +415,13 @@ class Farm:
             for slot in slots:
                 self.session.setdefault('new_slots',{})[str(slot)]=key
             from .itemcheck import CHESTS
-            if recorded and self.session['stage']=='farm' and any(it.get('name') in CHESTS for it in items):
-                self.session.setdefault('chest_check',[]).extend(int(i) for i in slots)
+            if recorded and self.session['stage']=='farm':
+                # Only hover a box identified in THIS pickup. Guessing which
+                # cell belongs to an unplaced log line checks the whole bag.
+                boxes={it["slot"]-1 for it in items if it.get("name") in CHESTS
+                       and type(it.get("slot")) is int and not it.get("stacked")}
+                if boxes and daily_chests.enabled():
+                    self.session.setdefault('chest_check',[]).extend(int(i) for i in slots if i in boxes)
         elif slots:
             self.db.note('新物品来源未完全核实，仅入账，不开箱或出售该批。')
         self.last_count=used
@@ -467,9 +490,9 @@ class Farm:
         self.last_frame=im
         self.last_grid=g
         self.status('裂隙 50 自动战斗' if self.session.get('mode')=='rift50' else '灰 4 自动战斗',f'原生重复关卡 · {self.last_count}/60 · 自动收取')
-        if self.session.get('chest_check') and not (DATA/'DISABLE_CHESTS').exists():
+        if daily_chests.pending(self):
             from .merchant import process_new_chests
-            self.status('核对本趟免费宝箱','只使用新进包、未锁定、免费且有足够空位的普通箱')
+            self.status('核对本趟免费宝箱','只开新进包且已确认免费、未锁定、数量明确的普通、银色和金色宝箱')
             process_new_chests(self)
             return
         explicit=(DATA/'settle-request')

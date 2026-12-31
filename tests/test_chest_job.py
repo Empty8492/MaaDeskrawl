@@ -1,0 +1,129 @@
+"""Isolated job tests. No real game window or storage."""
+from unittest import TestCase
+from unittest.mock import Mock, patch
+from tempfile import TemporaryDirectory
+
+from deskrawl import automation, chest_job as job, merchant
+from deskrawl.itemcheck import Card
+from deskrawl.device import Blocked
+
+
+class ChestJobTests(TestCase):
+    def test_half_space_and_full_yield(self):
+        self.assertFalse(job.fits(1, [], dict(inside=1)))
+        for free in range(2,61):
+            chosen=[]
+            for size in [4,2,3,4,1]*10:
+                if job.fits(free,chosen,dict(inside=size)):
+                    chosen.append(dict(inside=size))
+            self.assertLessEqual(len(chosen),free//2)
+            space=free-len(chosen)
+            for box in chosen:
+                self.assertGreaterEqual(space,box["inside"])
+                space+=1-box["inside"]
+        boxes=[dict(inside=3) for _ in range(3)]
+        self.assertFalse(job.fits(10,boxes,dict(inside=5)))
+        self.assertTrue(job.fits(14,boxes,dict(inside=4)))
+        self.assertFalse(job.fits(6,[dict(inside=2)]*2,dict(inside=2)))
+        for bad in (False,0,10,None,'3'):
+            self.assertFalse(job.fits(15,[],dict(inside=bad)))
+
+    def test_once_not_paused(self):
+        c=dict(settings=dict(automation.DEFAULTS,deskrawl_mode='gray4'),deskrawl=dict(enabled=True,paused=True))
+        with self.assertRaises(ValueError):automation.change(c,automation.CHEST_ACTION,True)
+        c['deskrawl']['paused']=False
+        automation.change(c,automation.CHEST_ACTION,True)
+        with self.assertRaises(ValueError):automation.change(c,automation.CHEST_ACTION,True)
+        automation.change(c,'stop-deskrawl')
+        self.assertNotIn('chest_request',c['deskrawl'])
+
+    def test_current_pickups_are_not_part_of_the_previous_job(self):
+        s={"new_slots":{"8":"batch-A","9":"new"}}
+        j={"skips":[{"page":3,"slot":8,"reason":"物品卡待核","source":"batch-A"},
+                    {"page":3,"slot":8,"reason":"报价待核","source":"batch-A"},
+                    {"page":3,"slot":9,"reason":"价格待核","source":"old"},
+                    {"page":3,"slot":9,"reason":"旧记录缺少来源"},
+                    {"page":1,"slot":9,"reason":"无法确认可开启箱型"}]}
+        self.assertEqual(job.unresolved(s,j),2)
+        s["new_slots"].pop("8")
+        self.assertEqual(job.unresolved(s,j),1)
+
+    def test_fresh_session_refuses_item_in_flight(self):
+        worker=Mock(target="gray4",state={})
+        worker.farm.passive=False
+        worker.farm.mode="gray4"
+        worker.farm.session={"stage":"farm","pending_item":{"operation":"出售"}}
+        self.assertIn("未开始",job.start(worker,"x"))
+        worker.farm.stash.advance.assert_not_called()
+
+    def test_new_batch_cannot_reuse_stale_counters(self):
+        s={"stash_snapshots":{"1":"proof-1"},"chest_job":{"pages":1,"queue":[[1,10]]}}
+        f=Mock(session=s)
+        w=Mock(farm=f)
+        with patch.object(job.stash,"_with_page",return_value="old"),patch.object(
+                job.stash,"warehouse_grid",side_effect=lambda im:Mock(count={"old":3,"new":4}[im])),patch.object(
+                job.town,"page",return_value=1):
+            with self.assertRaises(Blocked):
+                job.restore_pages(w,"new")
+            self.assertNotIn("stash_pages",s)
+            job.restore_pages(w,"old")
+            self.assertEqual(s["stash_pages"],{"1":3})
+
+    def test_sale_only_proven_new_regular_gear(self):
+        app=Mock(session=dict(id='trip',stage=job.STAGE,new_slots={'6':'trip-opened-11'},
+                              chest_job=dict(active=True,drops={'6':'trip-opened-11'})))
+        self.assertFalse(merchant._job_drop(app,1))
+        self.assertTrue(merchant._job_drop(app,6))
+        app.session['new_slots']['6']='another'
+        self.assertFalse(merchant._job_drop(app,6))
+        for quality in ('普通腰带','优秀戒指','稀有护肩','传奇手套','传说护腕'):
+            self.assertTrue(merchant.saleable_drop(Card('秘银',quality,'可出售','', '出售',200),'出售'))
+        for grade in ('神圣戒指','黑雾头盔','远古传奇头盔','传奇仆从装备','传奇缰绳','优秀符文','稀有宝箱'):
+            self.assertFalse(merchant.saleable_drop(Card('测试',grade,'可出售','', '出售',200),'出售'))
+        self.assertFalse(merchant.saleable_drop(Card('秘银','普通戒指','保留','锁定','出售',200),'出售'))
+
+    def test_retry_scan_checks_original_job_and_source_slot(self):
+        from deskrawl.ledger import Ledger
+        with TemporaryDirectory() as temp:
+            db=Ledger(temp)
+            try:
+                f=Mock(db=db)
+                j=dict(id="this",drops={},batch=2)
+                f.session=dict(id="trip",new_slots={"9":"trip-opened-1","10":"trip-opened-2",
+                              "20":"trip-opened-1"},chest_job=j)
+                db.event("pickup",dict(job="this",trip="trip",slots=[9]),"trip-opened-1")
+                db.event("pickup",dict(job="other",trip="trip",slots=[10]),"trip-opened-2")
+                job._review_prior_drops(f)
+                self.assertEqual(j["drops"],{"9":"trip-opened-1"})
+                j.update(batch=3,drops={})
+                job._review_prior_drops(f)
+                self.assertEqual(j["drops"],{})
+            finally:
+                db.close()
+
+    def test_prevent_double_withdraw_from_an_existing_intent(self):
+        worker=Mock()
+        worker.farm.session={"chest_job":{"intent":{"kind":"withdraw"}}}
+        with patch("deskrawl.chest_withdraw.reconcile",side_effect=Blocked("待核")),patch(
+                "deskrawl.chest_withdraw.withdraw") as withdraw:
+            with self.assertRaises(Blocked):job._pending(worker)
+            withdraw.assert_not_called()
+
+    def test_runeward_base_name_does_not_override_quality_or_lock(self):
+        from deskrawl.itemcheck import decide
+        def evaluate(kind,lock="标记为锁定",source=True,prefix=True):
+            return decide("符文守护法衣",kind,"出售",lock,"399",warehouse_drop=source,ordinary_prefix=prefix)
+        self.assertTrue(merchant.saleable_drop(evaluate("传奇胸甲"),"出售"))
+        for item in (evaluate("黑雾传奇胸甲"),evaluate("传奇符文"),evaluate("远古传奇胸甲"),
+                     evaluate("神圣胸甲"),evaluate("传奇胸甲","解除锁定"),evaluate("传奇胸甲",source=False),
+                     evaluate("传奇胸甲",prefix=False)):
+            self.assertFalse(merchant.saleable_drop(item,"出售"))
+
+    def test_missing_receipt_never_reissues_open(self):
+        worker=Mock()
+        worker.farm.session={'chest_job':dict(intent=dict(kind='open'))}
+        with patch('deskrawl.chest_open.recover_open',side_effect=Blocked('待核')),patch(
+                'deskrawl.chest_open.open_one') as use:
+            with self.assertRaises(Blocked):job._pending(worker)
+            use.assert_not_called()
+        self.assertTrue(worker.farm.session['chest_job']['intent'])

@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 from . import tbh_vision as V
 from .device import Blocked
-from .tbh_tabs import tabs,page_id
+from .tbh_tabs import tabs,page_id,material_tab_selected
 
 
 def navigate(w,frame):
@@ -59,13 +59,39 @@ def finish(w):
     w.phase('整理完成','检查污染度与关卡')
 
 
+def enter_numbered_page(w,frame,o):
+    """Leave the material-only view before scanning or transferring anything."""
+    from .tbh_cube import result_box
+    if w.s.get('pending') or not material_tab_selected(frame,o):
+        raise Blocked('未能核实材料专页')
+    options=tabs(frame,o,w.log._reader)
+    if (not options or any(active for _,_,active in options)
+            or any(right[0]!=left[0]+1 for left,right in zip(options,options[1:]))):
+        raise Blocked('普通仓页编号待核')
+    # The last unlocked page was the player's previously preferred destination.
+    number,point,_=options[-1]
+    def still_numbered(im):
+        return (V.bank(im)==o and result_box(im) is None and material_tab_selected(im,o)
+                and any(n==number and pt==point for n,pt,_ in tabs(im,o,w.log._reader)))
+    w.dev.click(point,still_numbered)
+    w.dev.hover(V.offset(o,(202,331)))
+    current=w.dev.frame()
+    if (V.bank(current)!=o or material_tab_selected(current,o) or
+            page_id(current,o,w.log._reader)!=number or not deposit_direction(current,o)):
+        raise Blocked('材料专页切换后未核实普通仓页及存入方向')
+    w.phase('背包整理',f'已从材料专页切换到仓库第 {number} 页')
+    return False
+
+
 def deposit(w,frame):
-    from .tbh_cube import result_box,close_result
-    if result_box(frame):return close_result(w,frame)
+    from .tbh_cube import result_box,recover_result
+    if result_box(frame):return recover_result(w,frame)
     o=V.bank(frame)
     if o is None:
         w.click_tpl('bankbutton',frame,lambda f:V.hero(f) is not None)
         return False
+    if material_tab_selected(frame,o):
+        return enter_numbered_page(w,frame,o)
     cells=w.bag()
     if not any(cells):
         finish(w)
@@ -115,25 +141,39 @@ def recover(w,pending,frame):
         return settle(w,frame,pending)
     if op=='开箱':
         from .tbh_harvest import inventory_changes,load_snapshot
+        if pending.get('log_capture') and not pending.get('sent_at'):
+            return w.hold_at('开箱输入尚无发送回执，保留原始现场',frame)
         path=pending.get('bag_snapshot')
+        if pending.get('baseline_occluded') and pending.get('sent_at') and pending.get('log_rows'):
+            # A legacy pre-Space image with a comparison tooltip cannot support
+            # bag deltas. Rebuild the next baseline and retain only logged gains.
+            post_path,post=w.scan_items()
+            w.reconcile_loot(None,post,path,post_path,logged=pending['log_rows'])
+            if w.s['stage']=='idle':
+                w.reveal_log(w.dev.frame())
+            return True
         pre=load_snapshot(w.path,path) if path else None
         if pre:
             post_path,post=w.scan_items()
             if inventory_changes(pre,post,w.log._reader):
-                w.reconcile_loot(pre,post,path,post_path)
+                w.reconcile_loot(pre,post,path,post_path,logged=(w.s.get('pending') or pending).get('log_rows',[]))
+                if pending.get('log_source')=='RECORDS' and w.s['stage']=='idle':
+                    w.reveal_log(w.dev.frame())
                 return True
             return w.hold_at('已发送空格，前后整包尚无可核实的新增物品',frame)
-        after=w.bag().count(True)
+        cells=w.bag()
+        after=cells.count(True)
+        transition=w.cleanup_transition(after,len(cells))
         if after>pending['bag']:
-            w.receipt('开箱','恢复时已核实背包新增占格，名称待核',frame,before=pending['bag'],after=after)
+            w.receipt('开箱','恢复时已核实背包新增占格，名称待核',frame,
+                      transition=transition,before=pending['bag'],after=after)
             return True
         # Recover an interrupted pickup only with a matching, timestamped pair.
         # A dropped wheel event may have inflated the earlier capacity.
         names=pickup_receipt(w,pending)
         if names:
-            stage='corrode' if w.state['capacity']-after<=w.free_limit else 'idle'
             w.receipt('开箱','原始画面复核 · '+'、'.join(names)+' · 净增格数待核',
-                      frame,transition={'stage':stage},items=names,after=after,count=None)
+                      frame,transition=transition,items=names,after=after,count=None)
             return True
         return w.hold_at('已发送的开箱操作回执待核',frame)
     if op=='存仓':
@@ -196,6 +236,11 @@ def pickup_receipt(w,pending):
     if not (abs(before-pending['when'])<1 and 0<after-before<45):return []
     if any(im is None for im in images):return []
     if not visible_chests(images[0]) or visible_chests(images[1]):return []
+    from .tbh_log_batch import acquisition
     r=TBHLog()
-    r.update(images[0])
-    return [e['loot'] for e in r.update(images[1]) if e.get('loot') and '宝箱' not in e['loot']]
+    r.fresh(images[0],now=before)
+    names=[]
+    for e in r.fresh(images[1],now=after):
+        value=acquisition(e)
+        if e.get('channel')=='系统' and value:names.append(value['name'])
+    return names

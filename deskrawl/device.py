@@ -50,6 +50,36 @@ def save(path, img):
     tmp.write_bytes(data.tobytes())
     tmp.replace(path)
 
+class _MouseInput(ct.Structure):
+    _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD),
+                ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("extra", ct.c_size_t)]
+
+
+class _PointerInput(ct.Structure):
+    # MOUSEINPUT is the largest member of Win32 INPUT's union.
+    _fields_ = [("type", wt.DWORD), ("mouse", _MouseInput)]
+
+
+def _wheel_at_cursor(steps):
+    # One foreground wheel event, no move or button flags. Unity consumes
+    # the delta at its current pointer, so don't warp to client (0, 0).
+    event = _PointerInput(0, _MouseInput(0, 0, 120 * steps, 0x0800, 0, 0))
+    return USER.SendInput(1, ct.byref(event), ct.sizeof(event)) == 1
+
+
+def _move_to_screen(x, y):
+    # Absolute, virtual-desktop coordinates. Deliver an actual motion event
+    # for Unity hover transitions while keeping every mouse button released.
+    left,top,width,height=(USER.GetSystemMetrics(i) for i in (76,77,78,79))
+    if not (left<=x<left+width and top<=y<top+height):
+        raise Blocked('目标不在可见桌面内')
+    dx=int((x-left+.5)*65536/width)
+    dy=int((y-top+.5)*65536/height)
+    event=_PointerInput(0, _MouseInput(dx,dy,0,0x8000 | 0x4000 | 0x0001,0,0))
+    if USER.SendInput(1,ct.byref(event),ct.sizeof(event))!=1:
+        raise Blocked('鼠标移动未完成')
+
+
 class Device:
     def __init__(self, method="FramePool", *, control=False, game="Deskrawl", guard=None):
         self.guard = guard
@@ -178,7 +208,15 @@ class Device:
         self.check()
         if not self.owns(xy):
             raise Blocked('滚动位置不属于当前游戏')
-        if not self.ctrl.post_scroll(0, 120 * steps).wait().succeeded:
+        # Both Unity lists consume the wheel at the actual cursor. A successful
+        # controller post alone does not mean the highlighted list scrolled.
+        cursor = wt.POINT()
+        target = self.point(xy)
+        if (not USER.GetCursorPos(ct.byref(cursor)) or abs(cursor.x-target.x)>5
+                or abs(cursor.y-target.y)>5 or USER.WindowFromPoint(cursor)!=self.hwnd):
+            raise Blocked('滚动位置不属于当前游戏')
+        self.check()
+        if not _wheel_at_cursor(steps):
             raise Blocked('滚动失败')
         self.sent()
         time.sleep(.23)
@@ -201,6 +239,19 @@ class Device:
         self.check()
         if not all(0<=x<s for x,s in zip(xy,self.size)):
             raise Blocked("位置越界")
+        if self.game=='TaskBarHero':
+            p=self.point(xy)
+            for dx in (-6, 4, 0):
+                self.check()
+                _move_to_screen(p.x+dx,p.y)
+                self.sent()
+                time.sleep(.095)
+            self.check()
+            cursor=wt.POINT()
+            if (not USER.GetCursorPos(ct.byref(cursor)) or abs(cursor.x-p.x)>2
+                    or abs(cursor.y-p.y)>2):
+                raise Blocked('鼠标位置变化，丢弃本次输入')
+            return
         p=self.point((xy[0]-2,xy[1]))
         if not USER.SetCursorPos(p.x,p.y):
             raise Blocked("无法定位")

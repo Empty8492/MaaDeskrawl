@@ -21,13 +21,14 @@ NAV = {"打开裂隙", "选层菜单", "进入50", "穿过传送门", "回城", 
 def eligible(s):
     stage = s.get("previous") if s.get("stage") == "hold" else s.get("stage")
     intent = s.get("navigation_intent")
-    return (stage in STAGES and not any(s.get(k) for k in IN_FLIGHT)
+    return (stage in STAGES and not (s.get("field_burst") or {}).get("intent")
+            and not any(s.get(k) for k in IN_FLIGHT)
             and (not intent or intent.get("kind") in NAV))
 
 
 def clear_town(frame):
     return (not rv.hud(frame) and not rv.win(frame) and not vis.role(frame)
-            and not vis.overlay(frame) and not merchant.shifted_bag(frame)
+            and not vis.overlay(frame) and not merchant.shifted_bag(frame) and not rv.login_bag(frame)
             and not channel(frame) and bool(roof(frame)))
 
 
@@ -100,8 +101,8 @@ def step(w, frame):
         if intent.get("kind") in ("进入50","穿过传送门") and time.time()-intent["when"]<23:
             return _wait(w,"等待选层结果")
         return _close(w,"选层","ESC",rv.entry)
-    if merchant.shifted_bag(frame) or (vis.role(frame) and not vis.overlay(frame)):
-        return _close(w,"背包","I",lambda im: (vis.role(im) or merchant.shifted_bag(im))
+    if merchant.shifted_bag(frame) or rv.login_bag(frame) or (vis.role(frame) and not vis.overlay(frame)):
+        return _close(w,"背包","I",lambda im: (vis.role(im) or merchant.shifted_bag(im) or rv.login_bag(im))
                       and not merchant.shop(im) and not right_panel(im))
     if vis.combat_log(frame):
         return _close(w,"战斗日志","C",vis.combat_log)
@@ -123,6 +124,24 @@ def step(w, frame):
     if not ((clear_town(frame) and clear_town(fresh)) or
             (state["map"] and state["inferno"] and again["map"] and again["inferno"])):
         return _wait(w,"等待城镇或地图稳定")
+    # A missed visual anchor after leaving the shop has no pending input.
+    # Resume this completed bulk check once. Preserve all protected slots and
+    # never replay a sale, deposit, paid entry, or collect action.
+    if (not intent and s.get("recovery_from")=="sell" and s.get("returned")
+            and s.get("recovery_reason")=="尚未确认回城后的背包位置"
+            and not s.get("shop_anchor_resumed") and not s.get("merchant_checked")
+            and not s.get("gate_recheck") and not s.get("route_only")
+            and f.last_count==60 and s.get("new_slots") and clear_town(frame)
+            and clear_town(fresh) and roof(frame)==roof(fresh)):
+        from .bulk_sale import generation_id
+        gen=generation_id(s)
+        if gen in s.get("bulk_checked",[]) and gen in s.get("bulk_skipped",[]):
+            f.evidence_frame("recovered-shop-exit",fresh)
+            s.pop("hold_reason",None)
+            s.pop("recovery_reason",None)
+            f.stash.advance("sell",shop_anchor_resumed=True)
+            w.emit("恢复整理","两帧确认商店旁的仓库，继续核验本趟背包，跳过已检查的批量出售",mode=f.mode)
+            return
     f.evidence_frame("gray-recovery-town",fresh)
     if intent:
         s["interrupted_navigation"]=s.pop("navigation_intent")

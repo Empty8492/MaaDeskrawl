@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Activity,
   Archive,
@@ -26,6 +26,7 @@ import {
   activity,
   automationDefaults,
   bridge,
+  deskrawlAutoChestDetail,
   elapsed,
   fmt,
   gameNames,
@@ -33,6 +34,7 @@ import {
   modeNames,
   moment,
   sum,
+  tbhStorageDetail,
   type AutomationSettings,
   type AutomationState,
   type Command,
@@ -50,7 +52,10 @@ import './automation.css'
 const banners = { deskrawl: deskrawlBanner, tbh: tbhBanner }
 export function GameBanner({ game }: { game: Game }) {
   return (
-    <div className={'landscape official-banner ' + game}>
+    <div
+      className={'landscape official-banner ' + game}
+      style={{ '--banner-art': `url("${banners[game]}")` } as CSSProperties}
+    >
       <img src={banners[game]} alt={gameNames[game]} />
     </div>
   )
@@ -59,7 +64,14 @@ export function GameBanner({ game }: { game: Game }) {
 export function Countdown({ state }: { state?: AutomationState }) {
   const next = state?.next_at
   const [now, setNow] = useState(Date.now)
-  const tracking = !!(state?.enabled && !state.paused && !state.passive && typeof next === 'number')
+  const clearing = state?.enabled && !state.stale && state.chest_job?.active
+  const tracking = !!(
+    state?.enabled &&
+    !state.paused &&
+    !state.passive &&
+    !clearing &&
+    typeof next === 'number'
+  )
   useEffect(() => {
     if (!tracking) return
     const tick = () => setNow(Date.now())
@@ -68,6 +80,7 @@ export function Countdown({ state }: { state?: AutomationState }) {
     return () => window.clearInterval(timer)
   }, [tracking, next])
   if (state?.paused) return <>已暂停</>
+  if (clearing) return <>清箱进行中</>
   if (state?.passive) return <>已停收</>
   if (!tracking || !next || !Number.isFinite(next)) return <>—</>
   const seconds = Math.max(0, Math.ceil(next - now / 1000))
@@ -132,12 +145,87 @@ function Stat({ label, icon, children }: { label: string; icon?: ReactNode; chil
   )
 }
 
+function WarehouseChests({
+  state,
+  canControl,
+  grayMode,
+  ask,
+}: {
+  state?: AutomationState
+  canControl: boolean
+  grayMode: boolean
+  ask: AskControl
+}) {
+  const job = state?.chest_job
+  const ready =
+    canControl &&
+    grayMode &&
+    state?.enabled &&
+    !state.stale &&
+    !state.paused &&
+    !state.passive &&
+    state.mode === 'gray4' &&
+    state.phase === '灰 4 · 战斗'
+  const counts = [
+    { label: '已取出', value: job?.taken },
+    { label: '已开箱', value: job?.opened },
+    { label: '已出售', value: job?.sold },
+    { label: '已分解', value: job?.salvaged },
+    { label: '已入库', value: job?.stored },
+    { label: '已跳过', value: job?.skipped },
+  ].filter(({ value }) => typeof value === 'number' && Number.isFinite(value))
+  const detail = !canControl
+    ? '仅运行中的桌破助手可启动清箱。'
+    : !job?.active && !ready
+      ? '请等灰 4 正常刷图后再启动清箱。'
+      : '整批开箱后读日志，商店一键出售、分解普通传奇、存入剩余物品，完成后回灰 4。'
+  const phase = job && (state?.stale ? '上次进度' : state?.paused && job.active ? '已暂停' : job.phase)
+  const position = [job?.batch ? `第 ${job.batch} 批` : '', job?.page ? `仓库第 ${job.page} 页` : '']
+    .filter(Boolean)
+    .join(' · ')
+  return (
+    <section className="panel hub-chests" aria-labelledby="warehouse-chests-title">
+      <div className="hub-section-title">
+        <h2 id="warehouse-chests-title">
+          <Archive size={17} />
+          仓库宝箱
+        </h2>
+        <button
+          className="button"
+          disabled={!ready || job?.active}
+          aria-describedby="warehouse-chests-note"
+          onClick={() => ask('warehouse-chests-deskrawl')}
+        >
+          清理仓库宝箱
+        </button>
+      </div>
+      <p id="warehouse-chests-note">{job?.detail || detail}</p>
+      {(phase || position) && (
+        <div className="hub-chest-progress" role="status">
+          {phase && <strong>{phase}</strong>}
+          {position && <span>{position}</span>}
+        </div>
+      )}
+      {!!counts.length && (
+        <dl className="hub-chest-counts">
+          {counts.map(({ label, value }) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{fmt(value)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </section>
+  )
+}
+
 function EventsSummary({ data, game, go }: { data: Data; game: Game; go: Go }) {
   const events = (data.automation?.events || []).filter((event) => event.game === game)
   return (
     <section className="panel hub-events">
       <div className="hub-section-title">
-        <h2>最近执行</h2>
+        <h2><Activity size={18} aria-hidden="true"/>最近执行</h2>
         <button className="link" onClick={() => go({ page: 'automation', game })}>
           查看执行记录
           <ArrowRight size={14} />
@@ -211,6 +299,9 @@ export function GameHub({ data, game, ask, go }: { data: Data; game: Game; ask: 
   const resource = isTBH ? state?.pollution : state?.skulls
   const prefsAvailable = !!automation && !!bridge()?.save_automation
   const saveMode = (command.startsWith('start') || command.startsWith('resume')) && mode !== settings[modeKey]
+  const chestJobActive = !isTBH && !!state?.chest_job?.active
+  const featureTitle = isTBH ? '自动腐蚀' : '宝箱自动开启'
+  const featureEnabled = isTBH ? automation?.settings.tbh_auto_corrode : automation?.settings.deskrawl_auto_chests
   return (
     <div className={'game-hub ' + game}>
       <div className="hub-toolbar">
@@ -247,7 +338,7 @@ export function GameHub({ data, game, ask, go }: { data: Data; game: Game; ask: 
               <span>挂机模式</span>
               <select
                 value={mode}
-                disabled={!prefsAvailable || data.readonly}
+                disabled={!prefsAvailable || data.readonly || chestJobActive}
                 onChange={(event) => choose(event.target.value as Mode)}
               >
                 {(isTBH ? (['plague20', 'torment39'] as const) : (['gray4', 'rift50'] as const)).map(
@@ -282,7 +373,7 @@ export function GameHub({ data, game, ask, go }: { data: Data; game: Game; ask: 
               )}
               <button
                 className="primary"
-                disabled={!canControl || (saveMode && !prefsAvailable)}
+                disabled={!canControl || (saveMode && (!prefsAvailable || chestJobActive))}
                 onClick={() => ask(command, saveMode ? { [modeKey]: mode } : undefined)}
               >
                 {command.startsWith('pause') ? <Pause size={14} /> : <Play size={14} />}
@@ -319,6 +410,33 @@ export function GameHub({ data, game, ask, go }: { data: Data; game: Game; ask: 
           </Stat>
         </dl>
       </section>
+      <section className="panel hub-chests" aria-labelledby="game-feature-title">
+        <div className="hub-section-title">
+          <h2 id="game-feature-title">
+            {isTBH ? <FlaskConical size={17} /> : <Box size={17} />}
+            {featureTitle}
+          </h2>
+          <button className="button" onClick={() => go({ page: 'automation-settings' })}>
+            前往挂机设置
+          </button>
+        </div>
+        <p>
+          <strong>
+            {typeof featureEnabled === 'boolean' ? (featureEnabled ? '已开启' : '已关闭') : '当前设置状态不可用'}
+          </strong>
+          {isTBH
+            ? typeof featureEnabled === 'boolean' && ` · ${tbhStorageDetail(settings.tbh_free, featureEnabled)}`
+            : ` · ${deskrawlAutoChestDetail}`}
+        </p>
+      </section>
+      {!isTBH && automation && (
+        <WarehouseChests
+          state={state}
+          canControl={canControl}
+          grayMode={mode === 'gray4' && savedMode === 'gray4'}
+          ask={ask}
+        />
+      )}
       <section className="panel hub-metrics" aria-label="筛选时段内的统计">
         <dl className="hub-live-stats">
           <Stat label="通关次数" icon={<Trophy size={16} />}>
@@ -345,8 +463,8 @@ export function GameHub({ data, game, ask, go }: { data: Data; game: Game; ask: 
           </Stat>
         </dl>
       </section>
-      {loot && <LootRecent rows={loot} game={game} go={go} />}
       <div className="hub-bottom">
+        {loot && <LootRecent rows={loot} game={game} go={go} />}
         <EventsSummary data={data} game={game} go={go} />
         <section className="panel hub-links">
           <h2>统计与记录</h2>

@@ -86,3 +86,18 @@ test('两游戏的停止标记与过期状态分别显示', () => {
   d.status.passive = true
   assert.equal(activity(d, 'gray').title, '原生续战')
 })
+test('正常等待定时拾取或本局结算不等于暂停核对', () => {
+  const state = { enabled: true, phase: '战斗中 · 等待定时核图' }
+  const data = { automation: { deskrawl: state, tbh: state } }
+  assert.equal(activity(data, 'gray').title, '运行中')
+  state.phase = '满包 · 等待本局结算'
+  assert.equal(activity(data, 'gray').title, '运行中')
+  state.detail = '已到期 · 等待空闲或前台权限'
+  assert.equal(activity(data, 'tbh').title, '等待空闲')
+  state.detail = '系统未授予游戏前台 · 保留任务，稍后重试'
+  assert.equal(activity(data, 'tbh').title, '等待前台')
+  state.paused = true
+  assert.equal(activity(data, 'gray').title, '已暂停')
+  state.hold = true
+  assert.equal(activity(data, 'gray').title, '等待核对')
+})

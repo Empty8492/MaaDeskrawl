@@ -196,10 +196,126 @@ def _icon_error(chip, tile):
 
 
 def normalized(frame):
+    from .rift_vision import login_bag, login_bag_view
+    if login_bag(frame):
+        return login_bag_view(frame)
     from .merchant import translated, shifted_bag
     if shifted_bag(frame):
         return translated(frame)
     return frame
+
+
+def log_panel(frame):
+    """Keep just the native-size log panel from a game frame for batch replay."""
+    from .runreader import _log_panel
+    panel=_log_panel(frame)
+    if panel is not None:
+        return panel.copy()
+    score,center=vis.locate(frame,"logtitle")
+    if score<.92 or center is None:
+        return None
+    left,top=center[0]-161,center[1]-24
+    if min(left,top)<0:
+        return None
+    from .chest_log import visible
+    crop=frame[top:top+233,left:left+304]
+    return crop.copy() if crop.shape[:2]==(233,304) and visible(crop) else None
+
+
+def reconcile_log(before,after,reader,logs,*,raw_before,observed,evidence,audit=None,
+                  allow_log_only=True):
+    """Use new log names/counts once and independently check their bag deltas.
+
+    The log doesn't include slot numbers. A slot is attached only when its
+    quantity and either an independent toast/icon or a unique log match agree.
+    """
+    from .chest_log import read_batch
+    report={} if audit is None else audit
+    delta=changes(before,after,reader)
+    if not all((g:=vis.scan_grid(f,499,767)).count is not None and g.count==vis.counter(f,reader)
+               for f in (before,after)):
+        return []
+    messages=read_batch(logs,reader,report)
+    # A scheduled pickup can have a log receipt while a small stack increment
+    # is invisible. Keep it as an unplaced gain; never invent a new sale slot.
+    if not delta and not (allow_log_only and messages):
+        return []
+    remaining=Counter()
+    for row in messages:
+        remaining[(row['name'],row['color'])]+=row['count']
+    by_name=defaultdict(list)
+    for identity in remaining:
+        by_name[identity[0]].append(identity)
+    fixed={}
+    if remaining and len(delta)>1 and len(remaining)>1:
+        # Only use a retained banner's *icon association*. Its name/count is
+        # never an additional record, and a stale toast cannot introduce loot.
+        for item in reconcile(before,after,reader,raw_before=raw_before,observed=observed,evidence=evidence):
+            if item.get("recognition")!="获得提示及格位图标":
+                continue
+            identities=by_name.get(item.get("name"),[])
+            consistent=[pair for pair in identities if pair[1]==item.get("color")]
+            if len(consistent)==1:
+                fixed[item['slot']-1]=consistent[0]
+    if (len(remaining)==1 and report.get("complete")
+            and all(type(n) is int for _,n in delta.values())
+            and sum(n for _,n in delta.values())==sum(remaining.values())):
+        fixed=dict.fromkeys(delta,next(iter(remaining)))
+
+    def row(name,colour,count,slot=None,stacked=None,how="游戏新增获得日志"):
+        kind=known_type(name) if name!=UNKNOWN else "待核"
+        grade=_COLORS.get(colour,RARITY_UNKNOWN)
+        exact=kind in ("材料","宝箱") and catalog().get(_compact(name))=={(kind,grade)}
+        return dict(name=name,count=count,slot=slot,stacked=stacked,color=colour,
+                    quality=grade,quality_verified=exact,quality_source="日志文字颜色" if colour else None,
+                    kind=kind,verified=name!=UNKNOWN and count is not None,evidence=evidence,
+                    recognition=how,source="游戏日志" if name!=UNKNOWN else "背包差异")
+
+    accounted=set()
+    rows=[]
+    expected=Counter()
+    for slot,ident in fixed.items():
+        n=delta[slot][1]
+        if type(n) is int:
+            expected[ident]+=n
+    # Conflicting quantities leave the entire identity's slot assignment pending.
+    for slot,ident in sorted(fixed.items()):
+        stacked,n=delta[slot]
+        if type(n) is int and expected[ident]<=remaining[ident]:
+            rows.append(row(*ident,n,slot+1,stacked,"新增日志与背包格对应"))
+            accounted.add(slot)
+    for r in rows:
+        remaining[(r["name"],r["color"])]-=r["count"]
+    for (name,colour),amount in remaining.items():
+        if amount>0:
+            rows.append(row(name,colour,amount))
+
+    unknown={i:change for i,change in delta.items() if i not in accounted}
+    named_without_slot=sum(remaining.values())
+    if named_without_slot==0:
+        rows.extend(row(UNKNOWN,None,n,i+1,stacked,"背包变化，缺少对应获得日志")
+                    for i,(stacked,n) in unknown.items())
+    else:
+        minimum=sum(n if type(n) is int else 1 for _,n in unknown.values())
+        shortfall=minimum-named_without_slot
+        if shortfall>0:
+            rows.append(row(UNKNOWN,None,shortfall,how="背包增量超过已读日志，格位待核"))
+        if any(n is None for _,n in unknown.values()):
+            report["unresolved_stack_counts"]=True
+    report["observed_slots"]={str(i+1):{"stacked":stacked,"count":n} for i,(stacked,n) in delta.items()}
+    report["named_units"]=sum(r["count"]for r in messages)
+    if all(type(n) is int for _,n in delta.values()):
+        report["bag_units"]=sum(n for _,n in delta.values())
+        report["quantity_gap"]=report["bag_units"]-report["named_units"]
+        if report["quantity_gap"]:
+            report["complete"]=False
+        if report["quantity_gap"]<0:
+            for r in rows:
+                if r["slot"] is None:
+                    r.update(verified=False,recognition="新增获得日志，背包增量不符待核")
+    for r in rows:
+        r["bag_slot_verified"]=r.get("slot") is not None
+    return rows
 
 
 def _credible_name(name, log_names, exact):
@@ -328,6 +444,16 @@ def replay_pickup(before_path,after_path,reader=None):
         if crop is not None and crop.shape==(332,494,3):
             after=after.copy()
             after[736:1068,462:956]=crop
+    manifest=file.parent/(prefix+"-log.json")
+    if manifest.is_file():
+        record=json.loads(manifest.read_text(encoding="utf8"))
+        sequence=[]
+        for i,name in enumerate(record.get("frames",[])):
+            p=file.parent/f"{prefix}-log-{i}.png"
+            sequence.append(cv2.imdecode(np.fromfile(p,np.uint8),1)
+                            if name==p.name and p.is_file() else None)
+        return reconcile_log(normalized(pre),after,reader,sequence,raw_before=pre,
+                             observed=post,evidence=file.name,allow_log_only=record.get("allow_log_only",True))
     def detail(slot,expected):
         path=file.parent/(prefix+f"-slot-{slot+1}.png")
         if not path.is_file():return None

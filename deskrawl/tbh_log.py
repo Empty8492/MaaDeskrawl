@@ -1,8 +1,10 @@
 """Read TaskBarHero's visible Chinese messages and chest cards from an isolated BGR frame."""
 
+from collections import OrderedDict
 from functools import cache
 from pathlib import Path
 import re
+import time
 import unicodedata
 
 import cv2
@@ -12,13 +14,62 @@ from .lootreader import LootReader
 
 
 _SOURCE = re.compile(r"^\[(系统|战斗)\](.+)$")
+_RECORD = re.compile(r"^\[((?:[01]\d|2[0-3]):[0-5]\d)\]\s*(.+)$")
 _CLEAR = re.compile(r"通关了\s*(.+?)\s*\(\s*(\d{1,4})\s*秒\s*\)")
+_CLIPPED_CLEAR = re.compile(r"(?:\[战斗\]\s*)?通关了\s*([^()]+?)\s*\(\s*\d{1,4}\s*(?:秒\s*)?")
 _HANS = re.compile(r"[\u3400-\u9fff]")
 _HAN_SPACING = re.compile(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])")
 _LEVEL_SPACING = re.compile(r"(?<=[\u3400-\u9fff])\s*(?=[0-9]+$)")
 _NOISY_NAME = re.compile(r"[!?#@|=<>*�]")
 _VERTICAL = np.ones((9, 1), dtype=np.uint8)
 _CHEST_TYPES = (("blue", "蓝色宝箱"), ("brown", "棕色宝箱"))
+_RECORDS_WIDTH = 362
+_RECORDS_HEIGHT = 595
+_RECORDS_LINE_WIDTH = 332
+_RECORDS_ROWS = 17
+_RECORDS_CACHE_SIZE = 128
+_RECORDS_TABS = {5: ((30, 131, 199), (108, 108, 108), (17, 88, 145), (17, 88, 145)),
+                 275: ((17, 88, 145), (108, 108, 108), (17, 88, 145), (30, 131, 199))}
+_RECORDS_GRADES = (("稀有", (255, 159, 81)), ("罕见", (60, 255, 135)),
+                   ("传奇", (0, 200, 255)), ("不朽", (98, 115, 255)))
+
+
+def records_panel(frame: np.ndarray | None) -> tuple[int, int, int, int] | None:
+    """Locate the All or System RECORDS tab at the calibrated UI scale."""
+    if frame is None or frame.ndim != 3 or frame.shape[2] < 3:
+        return None
+    height, width = frame.shape[:2]
+    if height < _RECORDS_HEIGHT or width < _RECORDS_WIDTH:
+        return None
+
+    # The selected tab has a solid orange lower edge. Verify its position
+    # relative to the other three tabs and the panel frame to reject HUD art.
+    selected = cv2.inRange(frame[:, :, :3], (0, 89, 199), (4, 95, 207))
+    contours, _ = cv2.findContours(selected, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if (w, h) != (82, 3):
+            continue
+        top, bottom = y - 61, y - 61 + _RECORDS_HEIGHT
+        for edge, tab_colors in _RECORDS_TABS.items():
+            left, right = x - edge, x - edge + _RECORDS_WIDTH
+            if not (0 <= left < right <= width and 0 <= top < bottom <= height):
+                continue
+            panel = frame[top:bottom, left:right, :3]
+            if (np.all(panel[39, [6, 96, 186, 276]] == tab_colors)
+                    and np.all(panel[[1, 594], 32:330] == 85)):
+                return left, top, right, bottom
+    return None
+
+
+def log_evidence(frame: np.ndarray) -> np.ndarray:
+    """Return the active RECORDS panel or the compact message area for evidence."""
+    bounds = records_panel(frame) or transparent_records_panel(frame)
+    if bounds:
+        left, top, right, bottom = bounds
+        return frame[top:bottom, left:right]
+    height = frame.shape[0]
+    return frame[max(0, height - 470):height - 100]
 
 
 def _read_event(text: str, score: float, source: str) -> dict | None:
@@ -54,6 +105,150 @@ def _read_event(text: str, score: float, source: str) -> dict | None:
     if score >= 0.94:
         return {"kind": "提示", "detail": body}
     return None
+
+
+def _read_records_event(text: str, score: float, row: np.ndarray, *, require_channel=False) -> dict | None:
+    match = _RECORD.fullmatch(unicodedata.normalize("NFKC", text).strip())
+    if not match:
+        return None
+    clock, body = match.groups()
+    tagged = _SOURCE.fullmatch(body)
+    if tagged:
+        channel = tagged[1]
+    elif require_channel:
+        return None
+    else:
+        channel = "战斗" if body.startswith("通关") else "系统"
+        body = f"[{channel}]{body}"
+    event = _read_event(body, score, channel)
+    if event is None:
+        return None
+    if event["kind"] == "获得":
+        event["quality"] = _records_quality(row)
+    return {**event, "channel": channel, "records_time": clock}
+
+
+def _clipped_records_clear(text: str, score: float, row: np.ndarray) -> dict | None:
+    if score < .94 or row.shape[1] != _RECORDS_LINE_WIDTH:
+        return None
+    match = _RECORD.fullmatch(unicodedata.normalize("NFKC", text).strip())
+    clipped = _CLIPPED_CLEAR.fullmatch(match[2]) if match else None
+    if clipped is None:
+        return None
+    # A partial duration with ink touching the crop edge is a readable
+    # neighboring row, but cannot establish a clear or update the route.
+    edge = cv2.cvtColor(row[:, -3:], cv2.COLOR_BGR2GRAY) >= 31
+    if not edge[:, -1].any() or np.count_nonzero(edge) < 3:
+        return None
+    level = _LEVEL_SPACING.sub(" ", _HAN_SPACING.sub("", clipped[1]))
+    if not _HANS.search(level) or _NOISY_NAME.search(level):
+        return None
+    return {"kind": "通关", "detail": level, "level": level, "channel": "战斗",
+            "records_time": match[1], "anchor_only": True}
+
+
+def _records_quality(row: np.ndarray) -> str:
+    # Exclude the clock and any colored channel label. The remaining
+    # neutral characters in "获得了" do not vote toward an item's color.
+    # Compare the item's ink ratios so the anti-aliased edges also vote.
+    pixels = row[:, 116:, :3].reshape(-1, 3).astype(np.int32)
+    peak = pixels.max(axis=1)
+    pixels = pixels[(peak >= 85) & (peak - pixels.min(axis=1) >= 50)]
+    if len(pixels) < 16:
+        return "待核"
+    peak = pixels.max(axis=1, keepdims=True)
+    for quality, color in _RECORDS_GRADES:
+        match = (np.abs(pixels * 255 - peak * color) <= peak * 5).all(axis=1)
+        if match.mean() >= .85:
+            return quality
+    return "待核"
+
+
+def _trim_records_line(row: np.ndarray) -> np.ndarray | None:
+    gray = cv2.cvtColor(row, cv2.COLOR_BGR2GRAY)
+    cols = np.flatnonzero((gray >= 31).sum(axis=0) >= 2)
+    return row[:, :cols[-1] + 3] if cols.size and cols[-1] >= 56 else None
+
+
+def _records_rows(panel: np.ndarray) -> list[np.ndarray] | None:
+    """Return visible rows at the live end, or None while viewing scrollback."""
+    scrollbar = panel[71:556, 345:358, :3]
+    thumb = np.flatnonzero((scrollbar >= 220).all(axis=2).sum(axis=1) >= 4)
+    # At the live end the white center of the thumb stops at panel row 538.
+    if thumb.size and thumb[-1] + 71 < 537:
+        return None
+
+    rows = []
+    for index in range(_RECORDS_ROWS):
+        y = round(84 + 28.75 * index)
+        line = _trim_records_line(panel[y - 10:y + 11, 10:10 + _RECORDS_LINE_WIDTH, :3])
+        if line is not None:
+            rows.append(line)
+    if len(rows) == _RECORDS_ROWS and not thumb.size:
+        return None
+    return rows
+
+
+def _transparent_records(frame: np.ndarray | None) -> tuple[list[np.ndarray], tuple[int, int, int, int]] | None:
+    """Find the aligned clock prefixes where RECORDS has no chrome."""
+    if frame is None or frame.ndim != 3 or frame.shape[2] < 3 or min(frame.shape[:2]) < 300:
+        return None
+    height, width = frame.shape[:2]
+    top = max(0, height - 780)
+    area = frame[top:height - 205, :, :3]
+    blue, green, red = cv2.split(area)
+    neutral = (blue >= 44) & (cv2.absdiff(blue, green) <= 3) & (cv2.absdiff(green, red) <= 3)
+    mask = neutral.astype(np.uint8)
+    stems = cv2.erode(mask, _VERTICAL, anchor=(0, 0))
+    starts = stems.copy()
+    starts[1:] &= 1 - stems[:-1]
+    starts[:, 1:] &= 1 - stems[:, :-1]
+    columns: dict[int, list[int]] = {}
+    for y, x in np.argwhere(starts):
+        if not (5 <= x < width - 58 and 4 <= y < area.shape[0] - 17):
+            continue
+        if not stems[y - 1:y + 3, x + 50:x + 55].any():
+            continue
+        if (mask[y:y + 3, x + 2:x + 5].sum() < 2 or mask[y + 11:y + 17, x + 2:x + 5].sum() < 2
+                or mask[y:y + 12, x - 3:x].sum() > 3):
+            continue
+        columns.setdefault(int(x), []).append(int(y))
+    if not columns:
+        return None
+
+    # Clock brackets share a column and a 28.75-pixel row cadence. The
+    # complete stems exclude the partial line clipped by the upper edge.
+    spacing = 28.75
+    for column, positions in columns.items():
+        bottom = positions[-1]
+        columns[column] = [y for y in positions
+                           if abs(bottom - y - round((bottom - y) / spacing) * spacing) <= 1]
+    x, lines = max(columns.items(), key=lambda column: len(column[1]))
+    if len(lines) == 1:
+        # When the hero bag covers the history, verify the isolated clock
+        # against the adjacent colored channel before preferring its column.
+        tags = {(y, x) for _, mask in _prefix_masks(area) for y, x in _brackets(mask)}
+        labeled = next(((column, ys) for column, ys in columns.items()
+                        if any(abs(y - ys[0]) <= 1 and abs(tag_x - column - 61) <= 2
+                               for y, tag_x in tags)), None)
+        if labeled:
+            x, lines = labeled
+    left = x - 5
+    right = min(width, left + _RECORDS_LINE_WIDTH)
+    rows = []
+    for y in lines:
+        line = _trim_records_line(area[y - 4:y + 17, left:right])
+        if line is not None:
+            rows.append(line)
+    if not rows:
+        return None
+    return rows, (left, top + lines[0] - 4, right, top + lines[-1] + 17)
+
+
+def transparent_records_panel(frame: np.ndarray | None) -> tuple[int, int, int, int] | None:
+    """Return the visible transparent log bounds when two or more rows agree."""
+    transparent = _transparent_records(frame)
+    return transparent[1] if transparent is not None and len(transparent[0]) >= 2 else None
 
 
 def _prefix_masks(image: np.ndarray) -> tuple[tuple[str, np.ndarray], ...]:
@@ -119,9 +314,25 @@ def _log_rows(frame: np.ndarray) -> list[tuple[str, np.ndarray]]:
     return rows
 
 
-def _is_subsequence(values: list[tuple[str, str]], history: list[tuple[str, str]]) -> bool:
+def _is_subsequence(values: list[tuple], history: list[tuple]) -> bool:
     cursor = iter(history)
     return all(value in cursor for value in values)
+
+
+def _records_keys(events: list[dict]) -> list[tuple]:
+    # Matching a clear by its level keeps a partially occluded duration from
+    # breaking the sequence of otherwise identical time-stamped rows.
+    return [(event["records_time"], event["channel"], event["kind"], event.get("level", event["detail"]))
+            for event in events]
+
+
+def _new_suffix(current: list[tuple], previous: list[tuple], events: list[dict]) -> list[dict]:
+    if not previous:
+        return events
+    for overlap in range(min(len(previous), len(current)), 0, -1):
+        if previous[-overlap:] == current[:overlap]:
+            return events[overlap:]
+    return []
 
 
 @cache
@@ -136,6 +347,17 @@ def _chest_templates() -> tuple[tuple[str, np.ndarray], ...]:
                 if image is not None:
                     templates.append((label, image))
     return tuple(templates)
+
+
+def _brown_pips(card):
+    """TBH also fills the two five-pip rows in dark brown, left to right."""
+    if card.shape[0]<46 or card.shape[1]<60:
+        return False
+    b,g,r=cv2.split(card[30:46].astype(np.int16))
+    brown=(r>=52)&(r<=86)&(r-g>=12)&(r-g<=30)&(g-b>=12)&(g-b<=33)
+    active=[np.count_nonzero(brown[y-1:y+2,x-1:x+2])>=8
+            for y in (4,12) for x in (17,26,35,44,52)]
+    return any(active) and active==sorted(active,reverse=True)
 
 
 def visible_chests(frame: np.ndarray) -> tuple[str, ...]:
@@ -155,8 +377,20 @@ def visible_chests(frame: np.ndarray) -> tuple[str, ...]:
         responses = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
         for _ in range(3):
             _, score, _, (x, y) = cv2.minMaxLoc(responses)
-            if score < 0.90:
+            if score < 0.79:
                 break
+            if score < 0.90:
+                # Purple charge pips replace the template's grey ones as a
+                # chest fills. Keep both the card silhouette and icon checks.
+                card=area[y:y+h,x:x+w]
+                top=cv2.matchTemplate(card[:30],template[:30],cv2.TM_CCOEFF_NORMED)[0,0]
+                icon=cv2.matchTemplate(card[3:28,17:52],template[3:28,17:52],cv2.TM_CCOEFF_NORMED)[0,0]
+                blue,green,red=cv2.split(card[30:46,12:w-12].astype(np.int16))
+                charged=np.count_nonzero((blue>130)&(blue>green+60)&(red>green+35))
+                if top<.93 or icon<.94 or (charged<10 and not _brown_pips(card)):
+                    responses[max(0,y-20):y+21,max(0,x-30):x+31]=0
+                    continue
+                score=float(min(top,icon))
             peaks.append((score, x + w // 2, y + h // 2, label))
             responses[max(0, y - 20):y + 21, max(0, x - 30):x + 31] = 0
     found = set()
@@ -181,17 +415,166 @@ class TBHLog:
 
     def __init__(self) -> None:
         self._reader = LootReader()
-        self._visible: list[tuple[str, str]] = []
+        self._records_ocr: OrderedDict[tuple, tuple[str, float]] = OrderedDict()
+        self._visible: list[tuple] | None = []
+        self._visible_records = None
+        self._last_coherent = None
+        self._last_at = None
+        self._last_records = None
 
-    def update(self, frame: np.ndarray) -> list[dict]:
+    def _decoded(self,frame):
         rows = _log_rows(frame)
         if not rows:
-            return []
+            return [], False
         readings = self._reader._ocr([row for _, row in rows])
-        events = [event for (source, _), (text, score) in zip(rows, readings)
+        events = [{**event, "channel":source} for (source, _), (text, score) in zip(rows, readings)
                   if (event := _read_event(text, score, source)) is not None]
+        return events, len(events)==len(rows)
+
+    def _read_record_text(self, rows: list[np.ndarray]) -> list[tuple[str, float]]:
+        gray = [cv2.cvtColor(row, cv2.COLOR_BGR2GRAY) for row in rows]
+        keys = [(line.shape, line.tobytes()) for line in gray]
+        missing = {key: line for key, line in zip(keys, gray) if key not in self._records_ocr}
+        if missing:
+            readings = self._reader._ocr([np.pad(line, ((4, 4), (2, 4))) for line in missing.values()])
+            self._records_ocr.update(zip(missing, readings))
+        results = []
+        for key in keys:
+            results.append(self._records_ocr[key])
+            self._records_ocr.move_to_end(key)
+        while len(self._records_ocr) > _RECORDS_CACHE_SIZE:
+            self._records_ocr.popitem(last=False)
+        return results
+
+    def _read_frame(self, frame: np.ndarray, *, include_anchors=False) -> tuple[list[dict], bool | None, bool]:
+        bounds = records_panel(frame)
+        if bounds is None:
+            transparent = _transparent_records(frame)
+            if transparent is None:
+                events, complete = self._decoded(frame)
+                return events, complete, False
+            rows, _ = transparent
+            if len(rows) < 2:
+                row = rows[0]
+                text, score = self._read_record_text(rows)[0]
+                event = _read_records_event(text, score, row, require_channel=True)
+                if event is not None:
+                    return [event], True, True
+                # A single unverified clock can be a covered old line.
+                events, complete = self._decoded(frame)
+                if complete:
+                    return events, complete, False
+                return [], None, True
+        else:
+            left, top, right, bottom = bounds
+            rows = _records_rows(frame[top:bottom, left:right])
+        if rows is None:
+            return [], False, True
+        events = []
+        readable = 0
+        for row, (text, score) in zip(rows, self._read_record_text(rows)):
+            event = _read_records_event(text, score, row)
+            if event is None:
+                event = _clipped_records_clear(text, score, row)
+            if event is not None:
+                readable += 1
+                if include_anchors or not event.get("anchor_only"):
+                    events.append(event)
+        return events, readable == len(rows), True
+
+    def harvest_view(self, frame: np.ndarray) -> tuple[list[dict], bool | None, bool]:
+        return self._read_frame(frame, include_anchors=True)
+
+    @staticmethod
+    def harvest_window(view, previous, *, rebase=False):
+        """Compare a multi-row, live time-stamped log against a saved checkpoint."""
+        events, complete, records = view
+        if not records or not complete or len(events) < 2:
+            return None, []
+        keys = [list(key) for key in _records_keys(events)]
+        if not previous:
+            return keys, []
+        if _is_subsequence(keys, previous):
+            return previous, []
+        added = _new_suffix(keys, previous, events)
+        if not added and not rebase:
+            return None, []
+        return keys, [event for event in added if not event.get("anchor_only")]
+
+    def fresh(self, frame: np.ndarray, now: float | None = None, view=None) -> list[dict]:
+        """Baseline history after any capture gap; accept only new visible suffixes."""
+        now = time.monotonic() if now is None else now
+        events, complete, records = self.harvest_view(frame) if view is None else view
+        if complete is None:
+            return []
+        if not complete:
+            self._last_coherent = None
+            return []
+        current = _records_keys(events) if records else [(e["channel"], e["kind"], e["detail"]) for e in events]
+        old = self._last_coherent
+        # A burst can require OCR on a full new viewport. The time-stamped
+        # records still need a visible overlap to establish a new suffix.
+        gap_limit = 8 if records else 2.5
+        gap = self._last_at is None or not 0 <= now - self._last_at <= gap_limit
+        switched = records != self._last_records
+        self._last_at = now
+        self._last_records = records
+        if gap or switched or old is None:
+            self._last_coherent = current
+            return []
+        if _is_subsequence(current, old):
+            return []
+        added = _new_suffix(current, old, events)
+        if records and len(current) == 1 and len(old) > 1 and not added:
+            # A panel can temporarily expose just the newest clock row.
+            # Keep the overlapping history until the full log is visible.
+            return []
+        self._last_coherent = current
+        if records or added:
+            return [event for event in added if not event.get("anchor_only")]
+        # In the compact HUD, Unity replaces its only row instead of
+        # scrolling it. A prompt observed in two contiguous HUD samples is
+        # distinguishable from the same message held across many frames.
+        if len(old) == len(current) == 1:
+            return events
+        # Expanding the HUD can expose older rows above the previous suffix.
+        anchors = [end for end in range(1, len(current) + 1) if current[end - 1] == old[-1]]
+        if len(anchors) == 1 and len(old) == 1:
+            return events[anchors[0]:]
+        return []
+
+    def update(self, frame: np.ndarray) -> list[dict]:
+        events, complete, records = self.harvest_view(frame)
+        if complete is None:
+            return []
+        initial = self._visible_records is None
+        switched = not initial and self._visible_records != records
+        self._visible_records = records
+        if records:
+            previous = self._visible
+            if not complete:
+                self._visible = None
+                return []
+            current = _records_keys(events)
+            if switched or previous is None:
+                self._visible = current
+                return []
+            if _is_subsequence(current, previous):
+                return []
+            added = _new_suffix(current, previous, events)
+            if len(current) == 1 and len(previous) > 1 and not added:
+                return []
+            self._visible = current
+            return [event for event in added if not event.get("anchor_only")]
         current = [(event["kind"], event["detail"]) for event in events]
+        if switched:
+            self._visible = current if current else None
+            return []
         previous = self._visible
+        if previous is None:
+            if current:
+                self._visible = current
+            return []
         if not current or _is_subsequence(current, previous):
             # Keep the last coherent snapshot when lines are temporarily
             # covered, the log hides or a single row has poor OCR.

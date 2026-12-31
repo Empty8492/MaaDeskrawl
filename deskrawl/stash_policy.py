@@ -17,6 +17,7 @@ _GEAR = PARTS | {"装备", "仆从装备"}
 _MATERIAL = {"材料", "制作材料", "合成材料", "锻造材料", "炼金材料", "强化材料"}
 _NAMED_MATERIAL = {"开光石", "金条", "黄金条"}
 _GOLD_BAR = ("金条", "传奇商品")
+MYTHIC_CHEST = ("神话宝箱", "稀有宝箱")
 _NON_GEAR = _MATERIAL | {"宝石", "符文", "套装符文", "符文套装", "缰绳", "宝箱",
                          "消耗品", "道具", "其他"}
 _GEAR_GRADE = r"(?:普通|优秀|稀有|传奇|传说|神圣|远古(?:传奇|传说)|黑雾(?:传奇|传说|神圣)|神圣(?:传奇|传说)|黑雾)"
@@ -44,6 +45,8 @@ def stash_category(name: str, kind: str) -> str | None:
     name, kind = _compact(name), _compact(kind)
     if not _valid_name(name):
         return None
+    if (name, kind) == MYTHIC_CHEST:
+        return "神话宝箱原样入库"
     if (name, kind) == _GOLD_BAR:
         return "材料"
     gear = _GEAR_KIND.fullmatch(kind)
@@ -88,7 +91,8 @@ def _footers(frame, x, y):
     region = frame[y - 43:y - 20, left:x + 206, :3].astype(np.int16)
     blue, _, red = cv2.split(region)
     for row in range(len(region) - 4, 1, -1):
-        rails = ((blue[row] >= 33) & (red[row] >= 40) & (red[row] <= 110)
+        # Gold commodity cards have a brighter bottom rail than gear.
+        rails = ((blue[row] >= 33) & (red[row] >= 40) & (red[row] <= 120)
                  & (red[row] - blue[row] >= 4) & (red[row] - blue[row] <= 50)
                  & (red[row] - red[row - 2] >= 19) & (red[row] - red[row + 3] >= 19))
         joined = cv2.morphologyEx(rails[None, :].astype(np.uint8), cv2.MORPH_CLOSE,
@@ -149,6 +153,71 @@ def _header(frame, l, r, b, reader, slot):
     return next(iter(readings)) if len(readings) == 1 else None
 
 
+def mythic_card(frame, x, y, reader, *, bank):
+    """Verify a sealed mythic chest, never authorise opening one.
+
+    Coordinates are relative to the hovered slot, also valid on saved review
+    crops. This chest has a taller header than the free chest family.
+    """
+    if y < 300 or x < 184 or x+184 > frame.shape[1]:
+        return None
+    title=frame[y-282:y-254,x-55:x+60]
+    # Yellow title over a dark header. Reject most unrelated cards before OCR.
+    blue,green,red=cv2.split(title)
+    if np.count_nonzero((green>145)&(red>145)&(blue<110)) < 90:
+        return None
+    title1,title2,kind,lock=_ocr(reader, [
+        title, frame[y-286:y-253,x-68:x+68], frame[y-241:y-214,x-101:x+4],
+        frame[y-62:y-36,x-150:x-42]], (.92,.89,.91,.94))
+    if (title1,kind)!=MYTHIC_CHEST or title2!=title1 or lock!="标记为锁定":
+        return None
+    if bank:
+        action,=_ocr(reader,[frame[y-86:y-59,x-148:x-53]],(.89,))
+        if not _deposit_action(frame,x-178,y-33,action):
+            # On half-pixel rows the deposit strip falls between two sample
+            # points. Check its physical centre and read the label again.
+            score,center=vis.locate(frame,"deposit-one",(x-180,y-96,x-34,y-52))
+            if (not center or score<.87 or center[0]-x not in (-122,-121)
+                    or center[1]-y!=-73 or action not in ("", "存入仓库", "存人仓库")):
+                return None
+            cx,cy=center
+            ref=vis.template("deposit-one")
+            sample=cv2.getRectSubPix(frame,ref.shape[1::-1],((cx+x-121.5)/2,cy-.5))
+            if cv2.matchTemplate(sample,ref,cv2.TM_CCOEFF_NORMED)[0,0]<.93:
+                return None
+            label,=_ocr(reader,[frame[cy-12:cy+12,cx-25:cx+43]],(.95,))
+            if label not in ("存入仓库","存人仓库"):
+                return None
+        action="存入仓库"
+    else:
+        action,=_ocr(reader,[frame[y-89:y-58,x-150:x-86]],(.94,))
+        if action!="使用":
+            return None
+    return Card(title1,kind,"保留",stash_category(title1,kind),action)
+
+
+def _deposit_action(frame, l, b, action):
+    if action not in ("存入仓库", "存人仓库"):
+        return False
+    score, pt = vis.locate(frame, "deposit-one", (l + 3, b - 58, l + 141, b - 22))
+    if score >= .90:
+        return True
+    # Half-pixel sampling can shift the small mouse icon. Require exact OCR,
+    # its expected centre and a second match on the anti-aliased icon + text.
+    if (score < .89 or action != "存入仓库" or pt is None
+            or abs(pt[0] - l - 55) > 2 or abs(pt[1] - b + 39) > 2):
+        return False
+    ref = vis.template("deposit-one")
+    h, w = ref.shape[:2]
+    x, y = pt[0] - w // 2, pt[1] - h // 2
+    crop = frame[y:y + h, x:x + w]
+    if crop.shape != ref.shape:
+        return False
+    def smooth(image):
+        return cv2.GaussianBlur(image, (3, 3), .85)
+    return cv2.matchTemplate(smooth(crop), smooth(ref), cv2.TM_CCOEFF_NORMED)[0, 0] >= .97
+
+
 def read_stash_card(frame, slot: int, reader) -> Card | None:
     """Read the exact hovered left-side bag slot, including its unlocked action."""
     if (frame.ndim != 3 or frame.shape[:2] != vis.SHAPE or frame.shape[2] != 3
@@ -162,6 +231,9 @@ def read_stash_card(frame, slot: int, reader) -> Card | None:
         return None
     from .town import right_panel
     in_stash = right_panel(frame)
+    chest = mythic_card(frame, x, y, reader, bank=in_stash)
+    if chest:
+        return chest
     valid = set()
     for l, r, b in _footers(frame, x, y):
         action, lock = _ocr(reader, [frame[b - 52:b - 26, l + 28:l + 129],
@@ -170,8 +242,7 @@ def read_stash_card(frame, slot: int, reader) -> Card | None:
             continue
         gold_lock = not in_stash and action in ("2500000", "2,500,000")
         if in_stash:
-            template_score = vis.locate(frame, "deposit-one", (l + 3, b - 58, l + 141, b - 22))[0]
-            if template_score < 0.90 or action not in ("存入仓库", "存人仓库"):
+            if not _deposit_action(frame, l, b, action):
                 continue
             action = "存入仓库"
         elif action not in _ORDINARY_ACTIONS and not gold_lock:

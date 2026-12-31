@@ -18,12 +18,14 @@ BASE = Path(__file__).resolve().parents[1]
 ROOT = BASE / "runtime" / "v2"
 GAMES = ("deskrawl","tbh")
 MODES = {"deskrawl":("gray4","rift50"),"tbh":("plague20","torment39")}
-DEFAULTS = dict(deskrawl_minutes=10, tbh_minutes=10, immediate=True, tbh_free=14,
+DEFAULTS = dict(deskrawl_minutes=10, deskrawl_auto_chests=False, tbh_minutes=10, tbh_auto_corrode=False,
+                immediate=True, tbh_free=14,
                 idle_seconds=50, focus="global", restore=True, notify=True,
                 deskrawl_mode="rift50", tbh_mode="plague20")
 RANGES = {"deskrawl_minutes":(1,1440),"tbh_minutes":(1,1440),"tbh_free":(1,105),"idle_seconds":(0,3600)}
 CHOICES = {"focus":("global","games"), **{g+"_mode":m for g,m in MODES.items()}}
-VALID = {action+"-"+game for action in ("start","pause","resume","stop") for game in (*GAMES,"both")}
+CHEST_ACTION = "warehouse-chests-deskrawl"
+VALID = {action+"-"+game for action in ("start","pause","resume","stop") for game in (*GAMES,"both")} | {CHEST_ACTION}
 
 
 def stamp():
@@ -108,6 +110,14 @@ def running(folder=ROOT):
 
 def change(c,action,active=False):
     if action not in VALID:raise ValueError("无效操作")
+    if action==CHEST_ACTION:
+        entry=c["deskrawl"]
+        if not active or not entry["enabled"] or entry["paused"] or c["settings"]["deskrawl_mode"]!="gray4":
+            raise ValueError("请先启动桌破灰 4，待战斗画面稳定后再清理仓库")
+        if entry.get("chest_request"):
+            raise ValueError("已排队清理仓库宝箱")
+        entry["chest_request"]=uuid4().hex
+        return c
     verb,who=action.split("-")
     games=GAMES if who=="both" else (who,)
     now=time.time()
@@ -121,6 +131,7 @@ def change(c,action,active=False):
             elif current.get('paused') and len(games)==1:
                 raise ValueError("该游戏已暂停，请使用继续")
         elif verb=="stop":
+            current.pop("chest_request",None)
             current.update(enabled=False,paused=False)
         elif current["enabled"]:
             current["paused"]=verb=="pause"
@@ -148,8 +159,18 @@ def request(action):
                 target=action.split("-")[1]
                 for g in GAMES:
                     if target not in ("both",g) and c[g]["enabled"]:c[g]["paused"]=True
+            if action==CHEST_ACTION:
+                status=read(ROOT/"status.json").get("deskrawl",{})
+                route=read(ROOT/"deskrawl"/"route.json")
+                trip=read(ROOT/"deskrawl"/"gray4.json")
+                if (route.get("session_mode")!="gray4" or route.get("target")!="gray4"
+                        or trip.get("stage")!="farm" or status.get("hold") or status.get("passive")
+                        or (trip.get("chest_job") or {}).get("active")):
+                    raise ValueError("请等桌破回到灰 4 战斗，再开始清理仓库宝箱")
             change(c,action,live)
             atomic(ROOT/"config.json",c)
+            if action==CHEST_ACTION:
+                return {"ok":True,"message":"已排队清理仓库宝箱，等待空闲后回城"}
             if action.startswith(("start-","resume-")) and not live:
                 with (ROOT/"worker.log").open("ab") as log:
                     process=subprocess.Popen([str(BASE/".venv/Scripts/python.exe"),"-B","-X","utf8","-u","-m","deskrawl.scheduler"],

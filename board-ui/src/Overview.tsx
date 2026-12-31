@@ -14,6 +14,7 @@ import {
   Play,
   Power,
   Radio,
+  ChartNoAxesCombined,
   Timer,
   Trophy,
   Wallet,
@@ -226,37 +227,45 @@ function GameCard({
           )}
           {target.title}
         </span>
-        <ChevronRight size={17} />
-      </div>
-      <Menu
-        label={name + '操作'}
-        button={
-          <button className="game-more">
-            <Ellipsis size={18} />
-          </button>
-        }
-      >
-        <More.Item onSelect={info}>
-          <Info size={16} />
-          运行详情
-        </More.Item>
-        <More.Item onSelect={() => go({ page: tbh ? 'tbh' : 'runs' })}>
-          <FileText size={16} />
-          {tbh ? '查看观测日志' : '查看实战记录'}
-        </More.Item>
-        <More.Separator />
-        {[...liveCommands, ...(automation && (tbh || accepting) ? commands : [])].map(([cmd, I, text]) => (
-          <More.Item
-            key={cmd}
-            disabled={data.readonly}
-            className={cmd.startsWith('stop-') ? 'destructive' : ''}
-            onSelect={() => ask(cmd)}
-          >
-            <I size={15} />
-            {text}
+        {automation && (
+          <div className="game-countdown">
+            <Timer size={14} aria-hidden="true" />
+            <span>{tbh ? '下次开箱' : '下次拾取'}</span>
+            <strong>
+              <Countdown state={automation} />
+            </strong>
+          </div>
+        )}
+        <Menu
+          label={name + '操作'}
+          button={
+            <button className="game-more">
+              <Ellipsis size={18} />
+            </button>
+          }
+        >
+          <More.Item onSelect={info}>
+            <Info size={16} />
+            运行详情
           </More.Item>
-        ))}
-      </Menu>
+          <More.Item onSelect={() => go({ page: tbh ? 'tbh' : 'runs' })}>
+            <FileText size={16} />
+            {tbh ? '查看观测日志' : '查看实战记录'}
+          </More.Item>
+          <More.Separator />
+          {[...liveCommands, ...(automation && (tbh || accepting) ? commands : [])].map(([cmd, I, text]) => (
+            <More.Item
+              key={cmd}
+              disabled={data.readonly}
+              className={cmd.startsWith('stop-') ? 'destructive' : ''}
+              onSelect={() => ask(cmd)}
+            >
+              <I size={15} />
+              {text}
+            </More.Item>
+          ))}
+        </Menu>
+      </div>
       <div className="game-metrics">
         <Metric Icon={Trophy} label="通关次数" value={clears.length} unit="次" />
         <Metric Icon={Timer} label="平均用时" value={mean(clears)} unit="秒" digits={1} />
@@ -270,28 +279,16 @@ function GameCard({
           unit={gains === undefined && tbh ? '条' : '件'}
         />
       </div>
-      {automation ? (
-        <div className="game-countdown">
-          <span>
-            <Timer size={14} />
-            {tbh ? '下次开箱' : '下次拾取'}
-          </span>
-          <strong>
-            <Countdown state={automation} />
-          </strong>
+      {!automation && fresh && (
+        <div className="live-state">
+          <strong>{tbh ? game?.phase : state.phase}</strong>
+          <span>{message}</span>
+          {bag && (
+            <b>
+              {!tbh && visualBag ? '实测背包' : '背包'} {bag}
+            </b>
+          )}
         </div>
-      ) : (
-        fresh && (
-          <div className="live-state">
-            <strong>{tbh ? game?.phase : state.phase}</strong>
-            <span>{message}</span>
-            {bag && (
-              <b>
-                {!tbh && visualBag ? '实测背包' : '背包'} {bag}
-              </b>
-            )}
-          </div>
-        )
       )}
     </article>
   )
@@ -346,9 +343,9 @@ function GoldChart({ bins }: { bins: ReturnType<typeof saleChart> }) {
             focusable="false"
           >
             <defs>
-              <linearGradient id="amber" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#ffb443" stopOpacity=".33" />
-                <stop offset="100%" stopColor="#ffb443" stopOpacity=".005" />
+              <linearGradient id="revenue-fill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--accent)" stopOpacity=".23" />
+                <stop offset="100%" stopColor="var(--accent)" stopOpacity=".005" />
               </linearGradient>
             </defs>
             {[0, 1, 2, 3].map((i) => (
@@ -359,7 +356,7 @@ function GoldChart({ bins }: { bins: ReturnType<typeof saleChart> }) {
                   y1={y(i * step)}
                   y2={y(i * step)}
                   stroke="currentColor"
-                  strokeDasharray={i === 0 ? '0' : '3 4'}
+                  strokeDasharray={i === 0 ? '0' : '2 5'}
                 />
                 <text x={pad - 13} y={y(i * step) + 4} textAnchor="end">
                   {prettyTick(i * step)}
@@ -374,7 +371,10 @@ function GoldChart({ bins }: { bins: ReturnType<typeof saleChart> }) {
                 </text>
               )
             })}
-            <path d={path + ' L' + x(n - 1) + ',' + base + ' L' + pad + ',' + base + ' Z'} fill="url(#amber)" />
+            <path
+              d={path + ' L' + x(n - 1) + ',' + base + ' L' + pad + ',' + base + ' Z'}
+              fill="url(#revenue-fill)"
+            />
             <path
               d={path}
               stroke="var(--accent)"
@@ -385,7 +385,7 @@ function GoldChart({ bins }: { bins: ReturnType<typeof saleChart> }) {
               vectorEffect="non-scaling-stroke"
             />
             {interactive ? (
-              <line x1={pos} x2={pos} y1={8} y2={base} stroke="#a6854c" strokeDasharray="3 3" />
+              <line x1={pos} x2={pos} y1={8} y2={base} stroke="var(--dim)" strokeDasharray="3 3" />
             ) : null}
             {bins.map((bin, i) =>
               i === cursor || i === n - 1 ? (
@@ -395,7 +395,7 @@ function GoldChart({ bins }: { bins: ReturnType<typeof saleChart> }) {
                   cy={y(bin.value)}
                   r={4.5}
                   fill="var(--accent)"
-                  stroke="#2c2419"
+                  stroke="var(--panel)"
                   strokeWidth={2}
                 />
               ) : null,
@@ -471,6 +471,7 @@ function Revenue({ data, go }: { data: Data; go: Go }) {
     <section className="panel revenue">
       <div className="between">
         <h2>
+          <ChartNoAxesCombined size={18} aria-hidden="true" />
           出售收益{' '}
           <Tip text="按成交时间统计已核实的金币，长时间范围自动合并相邻时段。无记录时段的实际收入未知。" />
         </h2>
@@ -483,7 +484,7 @@ function Revenue({ data, go }: { data: Data; go: Go }) {
         />
       </div>
       <div className="big-num">
-        <span className="coin" />
+        <span className="coin" aria-hidden="true" />
         <NumberText value={sum(sales.map((s) => s.gold))} />
         <small>金币</small>
       </div>

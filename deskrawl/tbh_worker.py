@@ -11,8 +11,8 @@ import time
 import cv2
 
 from .device import Blocked, DATA, save
-from . import tbh_vision as V
-from .tbh_log import TBHLog,visible_chests
+from . import automation, tbh_vision as V
+from .tbh_log import TBHLog, visible_chests, records_panel, log_evidence
 
 
 class TBHWorker:
@@ -34,12 +34,30 @@ class TBHWorker:
         self.free_limit=14
         self.text=V.PanelText()
         self.log=TBHLog()
+        self.loot_log=TBHLog()
+        self.loot_log._reader=self.log._reader
+        self.last_loot_frame=0.
         self.last_log=0.
         self.last_meter=0.
         self.s['route_needed']=True
         self.first_log=True
         self._mirror()
         self.harvest_session=self._control_session()
+        if self.s.get('log_session')!=self.harvest_session:
+            self.persist(log_session=self.harvest_session,native_log_rows=[],log_checkpoint=None)
+
+    @property
+    def auto_corrode(self):
+        # The board saves this separately from the worker's progress file.
+        # Do not inherit permission from a queued job or a previous session.
+        settings = automation.config(self.path.parent)['settings']
+        return settings.get('tbh_auto_corrode') is True
+
+    def cleanup_transition(self, used, capacity):
+        """Choose once per complete scan. A deposit already in progress stays a deposit."""
+        if not used or capacity - used > self.free_limit:
+            return {'stage': 'idle'}
+        return dict(stage='corrode' if self.auto_corrode else 'deposit', visited=[], tab_edges=[])
 
     def _control_session(self):
         try:
@@ -82,13 +100,19 @@ class TBHWorker:
         if self.s['stage']=='hold':
             op=(self.s.get('pending') or {}).get('operation')
             stage={'腐蚀':'corrode','存仓':'deposit'}.get(op,'idle')
+            if not op and self.s.get('result_next_stage'):
+                stage='close_result'
+            elif not op and self.s.get('fill_sent'):
+                stage='corrode'
+            elif not op and self.s.get('reason')=='切换魔方配方前未确认九格为空':
+                stage='scan'
             self.persist(stage=stage,reason='')
         elif self.s['stage']=='full':
             self.persist(stage='deposit',visited=[],reason='')
 
 
     def intent(self,op,frame,**data):
-        changes={'previous_harvest':None,'review_cards':[]} if op in ('腐蚀','存仓') else {}
+        changes={'previous_harvest':None,'review_cards':[],'native_log_rows':[],'log_checkpoint':None} if op in ('腐蚀','存仓') else {}
         self.persist(pending=dict(operation=op,when=time.time(),evidence=self.evidence(op+'-before',frame),**data),**changes)
 
     def receipt(self,kind,detail,frame,transition=None,**fields):
@@ -120,6 +144,7 @@ class TBHWorker:
     def observe(self,frame,mode):
         if mode not in ('plague20','torment39'):return
         self.flush_harvest()
+        self.capture_loot(frame)
         if self.s.get('configured')!=mode:
             self.persist(configured=mode,target=mode,route_needed=True)
         self.state['chests']=list(visible_chests(frame))
@@ -228,11 +253,53 @@ class TBHWorker:
             return cv2.matchTemplate(area,box,cv2.TM_CCOEFF_NORMED)[0,0]>=.88
         self.dev.click((x,y),same,callback)
 
+    def capture_loot(self,frame,force=False,*,receipt=False):
+        """Track new records from a saved viewport or contiguous compact messages."""
+        from .tbh_log_batch import acquisition
+        now=time.monotonic()
+        if not force and now-self.last_loot_frame<.16:return
+        self.last_loot_frame=now
+        if self.s['stage'] not in ('idle','scan'):return
+        pending=self.s.get('pending')
+        wall=time.time()
+        if pending and (pending.get('operation')!='开箱' or not pending.get('log_capture')
+                or not pending.get('sent_at') or not 0<=wall-pending['sent_at']<=(45 if receipt else 8)):
+            return
+        checkpoint=(pending if pending else self.s).get('log_checkpoint') or {}
+        previous=checkpoint.get('keys')
+        view=self.loot_log.harvest_view(frame)
+        keys,events=self.loot_log.harvest_window(view,previous,rebase=not pending)
+        if keys is None:
+            if previous:return
+            events=self.loot_log.fresh(frame,now,view)
+        elif keys==previous:
+            return checkpoint
+        rows=[acquisition(e) for e in events if not pending or e.get('channel')=='系统']
+        rows=[r for r in rows if r]
+        if not rows and keys is None:return
+        proof=self.evidence('获得日志' if rows else '日志基线',log_evidence(frame))
+        for row in rows:
+            row.update(evidence=proof,when=wall)
+            if checkpoint.get('evidence'):
+                row['log_before']=checkpoint['evidence']
+        changes={}
+        if keys is not None:
+            checkpoint={'keys':keys,'evidence':proof}
+            changes['log_checkpoint']=checkpoint
+        if pending:
+            pending={**pending,'log_rows':pending.get('log_rows',[])+rows}
+            if keys is not None:pending['log_checkpoint']=checkpoint
+            if rows:pending['log_after']=proof
+            self.persist(pending=pending,**changes)
+        else:
+            self.persist(native_log_rows=self.s.get('native_log_rows',[])+rows,**changes)
+        return checkpoint if keys is not None else None
+
     def scan_items(self):
         from .tbh_inventory import scan_bag
         from .tbh_harvest import save_snapshot
         tiles=[]
-        cells=scan_bag(self.dev,snapshot=tiles)
+        cells=scan_bag(self.dev,snapshot=tiles,observe=self.capture_loot)
         path=save_snapshot(self,cells,tiles)
         bag=dict(bag_used=cells.count(True),capacity=len(cells),bag_at=time.time())
         self.state.update(bag)
@@ -247,70 +314,111 @@ class TBHWorker:
         return cells
 
     def reconcile_loot(self,pre,post,pre_path,post_path,kind='开箱',logged=()):
-        from .tbh_harvest import items_for,summary
-        rows=items_for(self,pre,post,post_path)
+        from .tbh_log_batch import reconcile
+        from .tbh_harvest import summary
+        rows,deltas=reconcile(self,pre,post,post_path,logged)
         counts=Counter()
         for item in rows:
             if item['name']!='名称待核' and type(item['count']) is int:
                 counts[item['name']]+=item['count']
-        before=sum(pre[0])
+        before=sum(pre[0]) if pre is not None else None
         after=sum(post[0])
-        detail=('背包净增 '+str(after-before)+' 格 · '+summary(rows)) if kind=='开箱' else '轮次间进包 · '+summary(rows)
-        transition=dict(previous_harvest=post_path,harvest_session=self.harvest_session)
-        unresolved=[r for r in rows if r['name']=='名称待核' or r['quality']=='待核']
-        if unresolved:
-            todo=list(self.s.get('review_cards') or [])
-            todo.append(dict(key='tbh:'+kind+':'+pre_path,after=post_path,items=unresolved))
-            transition['review_cards']=todo[-2:]
         if kind=='开箱':
-            transition['stage']='corrode' if len(post[0])-after<=self.free_limit else 'idle'
+            prefix='背包净增 '+str(after-before)+' 格' if before is not None else '按新增系统日志入账，净增格数待核'
+        else:
+            prefix='轮次间进包'
+        detail=prefix+' · '+summary(rows)
+        transition=dict(previous_harvest=post_path,harvest_session=self.harvest_session,review_cards=[])
+        # A new whole-bag baseline closes the preceding collection window.
+        # Late pre-Space messages have their own audit trail in the receipt.
+        transition['native_log_rows']=[]
+        if kind=='开箱':
+            transition.update(self.cleanup_transition(after, len(post[0])))
         if rows or kind=='开箱':
+            pending=self.s.get('pending') or {}
             self.receipt(kind,detail,self.dev.frame(),transition=transition,
-                         before=before,after=after,items=list(counts),count=after-before,
+                         before=before,after=after,items=list(counts),count=after-before if before is not None else None,
                          identified=dict(counts),unknown_slots=sum(i['name']=='名称待核' for i in rows),
-                         loot_items=rows,loot_key='tbh:'+kind+':'+pre_path,
-                         bag_before=pre_path,bag_after=post_path,observed_labels=list(logged))
+                         loot_items=rows,loot_key='tbh:'+kind+':'+(pre_path or post_path),
+                         bag_before=pre_path,bag_after=post_path,inventory_deltas=deltas,
+                         observed_labels=[r['name'] for r in logged],log_rows=list(logged),
+                         log_before=pending.get('log_before'),log_after=pending.get('log_after'),
+                         pre_space_logs=pending.get('pre_space_logs',[]))
         else:
             self.persist(**transition)
         return rows
 
     def check_native_loot(self,post_path,post):
-        from .tbh_harvest import load_snapshot,review_unchanged
-        review_unchanged(self,post)
+        from .tbh_harvest import load_snapshot
         previous=self.s.get('previous_harvest')
         pre=load_snapshot(self.path,previous) if previous and self.s.get('harvest_session')==self.harvest_session else None
-        if pre:
-            self.reconcile_loot(pre,post,previous,post_path,'进包')
-        else:self.persist(previous_harvest=post_path,harvest_session=self.harvest_session)
+        if pre or self.s.get('native_log_rows'):
+            self.reconcile_loot(pre,post,previous if pre else None,post_path,'进包',self.s.get('native_log_rows',[]))
+        else:self.persist(previous_harvest=post_path,harvest_session=self.harvest_session,native_log_rows=[],review_cards=[])
+
+    def reveal_log(self, frame):
+        """The hero bag covers RECORDS. Only fold the verified hero overlay."""
+        if records_panel(frame) or V.hero(frame) is None or V.bank(frame) is not None:
+            return frame
+        h,w=frame.shape[:2]
+        point=V.locate(frame,'panels-collapse',(0,h-230,w,h),.97)
+        if not point or V.locate(frame,'panels-expand',(0,h-230,w,h),.97):
+            return frame
+        self.dev.click(point,lambda f: V.hero(f) is not None and V.bank(f) is None
+                       and V.near(f,'panels-collapse',point,4,.97))
+        frame=self.dev.frame()
+        for _ in range(3):
+            if V.hero(frame) is None or records_panel(frame):break
+            time.sleep(.1)
+            frame=self.dev.frame()
+        return frame
 
     def pickup(self):
         im=self.dev.frame()
         if not self.dev.front() or not V.battle(im):raise Blocked('等待 TBH 战斗窗口')
+        self.phase('滚动检查背包','核对完整背包和底部扩容格')
         pre_path,pre=self.scan_items()
+        before=self.reveal_log(self.dev.frame())
+        checkpoint=self.capture_loot(before,force=True)
         self.check_native_loot(pre_path,pre)
         baseline=pre[0]
-        if any(baseline) and baseline.count(False)<=self.free_limit:
-            self.persist(stage='corrode')
+        cleanup = self.cleanup_transition(baseline.count(True), len(baseline))
+        if cleanup['stage'] != 'idle':
+            self.persist(**cleanup)
             return False
-        before=self.dev.frame()
         chests=visible_chests(before)
         if not chests:
             self.phase('原生战斗','本次未见待开的宝箱')
             return True
         if not V.battle(before):raise Blocked('TBH 战斗窗口已变化')
-        self.log.update(before)
-        self.intent('开箱',before,chests=list(chests),bag=baseline.count(True),bag_snapshot=pre_path)
+        from .tbh_log import transparent_records_panel
+        panel=records_panel(before) or transparent_records_panel(before)
+        self.phase('核对上方系统日志' if panel else '核对战斗消息','检查宝箱与开箱前的日志')
+        latest=self.dev.frame()
+        if (not V.battle(latest) or not visible_chests(latest)
+                or (panel and not (records_panel(latest) or transparent_records_panel(latest)))):
+            return False
+        self.intent('开箱',before,chests=list(chests),bag=baseline.count(True),bag_snapshot=pre_path,
+                    log_source='RECORDS' if panel else 'HUD',
+                    log_checkpoint=checkpoint,log_before=checkpoint.get('evidence') if checkpoint else None,
+                    log_capture=True,log_rows=[],pre_space_logs=self.s.get('native_log_rows',[]))
         self.dev.key('SPACE')
         self.state['pickup_sent_at']=time.time()
-        found=[]
+        self.persist(pending={**self.s['pending'],'sent_at':self.state['pickup_sent_at']})
+        self.phase('已按空格','读取系统日志的新增物品，随后复扫背包')
         chest_gone=False
-        for delay in (.5,.6,.8,1.0):
-            time.sleep(delay)
+        # Keep reading the full burst after the first item and after cards
+        # disappear. Multiple equal consecutive compact rows can look identical.
+        end=time.monotonic()+4
+        while time.monotonic()<end:
+            time.sleep(.14)
             im=self.dev.frame()
-            found += [e['loot'] for e in self.log.update(im) if e.get('loot') and '宝箱' not in e['loot']]
+            self.capture_loot(im,force=True)
             if not visible_chests(im):chest_gone=True
-            if found and chest_gone:break
         post_path,post=self.scan_items()
+        after_log=self.reveal_log(self.dev.frame())
+        self.capture_loot(after_log,force=True,receipt=True)
+        found=self.s['pending'].get('log_rows',[])
         after=post[0]
         gained=after.count(True)-baseline.count(True)
         from .tbh_harvest import inventory_changes
@@ -326,19 +434,37 @@ class TBHWorker:
         if self.hold or self.state.get('passive'):return False
         frame=self.dev.frame()
         stage=self.s['stage']
-        if self.s.get('pending'):
+        if pending:=self.s.get('pending'):
+            if (pending.get('operation')=='开箱' and pending.get('sent_at')
+                    and 0<=time.time()-pending['sent_at']<=45 and V.battle(frame)):
+                frame=self.reveal_log(frame)
+                self.capture_loot(frame,force=True,receipt=True)
             return recover(self,self.s['pending'],frame)
+        from .tbh_cube import close_result,recover_result,result_box
+        if stage=='close_result' or self.s.get('result_next_stage'):
+            return close_result(self,frame)
+        if result_box(frame) is not None:
+            return recover_result(self,frame)
         if stage=='scan':
             path,pack=self.scan_items()
+            self.capture_loot(self.reveal_log(self.dev.frame()),force=True)
             self.check_native_loot(path,pack)
             cells=pack[0]
-            self.persist(stage='corrode' if cells.count(False)<=self.free_limit else 'idle')
+            self.persist(**self.cleanup_transition(cells.count(True), len(cells)))
             return False
-        if stage=='corrode':return corrode(self,frame)
-        if stage=='close_result':
-            from .tbh_cube import close_result
-            return close_result(self,frame)
-        if stage=='deposit':return deposit(self,frame)
+        if stage=='corrode':
+            if self.auto_corrode:
+                return corrode(self,frame)
+            # A queued batch from an older version must not start after opt-out.
+            # A loaded cube cannot be counted as part of the backpack.
+            if self.s.get('fill_sent') and not (
+                    V.locate(frame,'cube-title') and V.locate(frame,'cube-empty')):
+                return self.hold_at('自动腐蚀已关闭，魔方投料尚未确认清空，未提交腐蚀', frame)
+            self.persist(stage='deposit',visited=[],tab_edges=[],fill_sent=False,fill_before=None)
+            stage='deposit'
+        if stage=='deposit':
+            self.phase('背包整理','核对仓页和存入方向')
+            return deposit(self,frame)
         if pickup and self.state.get('chests') and V.battle(frame) and V.hero(frame) is not None:
             return self.pickup()
         if self.s.get('route_needed'):

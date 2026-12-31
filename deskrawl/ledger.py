@@ -158,6 +158,13 @@ class Ledger:
             self._queue(_now(), message)
         self._publish()
 
+    def pickup_for(self, key: str) -> dict | None:
+        """Look up the original per-slot receipt for a verified pickup."""
+        row = self._db.execute(
+            "SELECT data FROM events WHERE event_key=? AND kind='pickup'", (key,)
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
     def event(self, kind: str, data: dict, key: str | None = None) -> bool:
         """Record JSON evidence, returning whether this key was newly inserted."""
         if self.strict_trip and isinstance(data, dict):

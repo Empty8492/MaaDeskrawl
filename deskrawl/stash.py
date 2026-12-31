@@ -71,6 +71,13 @@ def _same_item(first, second, *, hover=False):
     variance = source.var(axis=0)
     if variance.min() < 64:
         return False
+    # On strongly saturated art (e.g. gold), Unity's white hover tint is
+    # nonlinear in screen RGB. Check the fixed 4% blend in linear light,
+    # rather than permitting a larger arbitrary gain or per-channel offset.
+    if score >= .995:
+        residual = np.abs(np.sqrt(.96 * source**2 + .04 * 255**2) - sample)
+        if residual.mean(axis=0).max() < 2 and residual.max() < 11:
+            return True
     gain = ((source-mean)*(sample-sample.mean(axis=0))).mean(axis=0) / variance
     bias = sample.mean(axis=0)-gain*mean
     error = (sample-source*gain-bias).std(axis=0)
@@ -262,6 +269,7 @@ def _one(town, before, info, slot, entry):
     hovered = app.frame()
     card = _stash_card(hovered, slot, entry, app.reader, info['page'])
     if card is None:
+        app.evidence_frame(f"stash-unverified-{slot+1}", hovered)
         _skip(town, slot, entry, '仓库中的品级、锁定或存入动作未能独立确认')
         return
     label = 'stash-' + str(len(session.get('receipts', [])) + 1)

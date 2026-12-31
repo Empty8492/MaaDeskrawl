@@ -4,14 +4,22 @@ The panel covers the battle tier. Always verify the uncovered battlefield
 in the same foreground turn before opening this layout.
 """
 import time
-from . import merchant as m, vision as vis, rift_vision as rv
-from .device import Blocked, DATA
-from .farm import pause
+from . import daily_chests, merchant as m, vision as vis, rift_vision as rv
+from .device import Blocked
+from .farm import pause, pickup_observations
 from .town import roof
 
 
+def present(raw):
+    return m.shifted_bag(raw) or rv.login_bag(raw)
+
+
+def view_of(raw):
+    return rv.login_bag_view(raw) if rv.login_bag(raw) else m.translated(raw)
+
+
 def visible(raw):
-    return (m.shifted_bag(raw) and not m.shop(raw) and not roof(raw)
+    return (present(raw) and not m.shop(raw) and not roof(raw)
             and vis.combat_log(raw) and vis.repeat(raw) and not rv.win(raw)
             and (raw[360:712:5,545:1170:5,2]>20).mean() < .045)
 
@@ -23,7 +31,7 @@ def stable(f):
         raw=f.frame()
         if not visible(raw):
             raise Blocked("右侧角色面板、重复关卡或战斗日志待核")
-        view=m.translated(raw)
+        view=view_of(raw)
         grid=vis.scan_grid(view,499,767)
         if grid.count is not None and grid.count==vis.counter(view,f.reader):
             if grid.cells==previous:
@@ -56,30 +64,23 @@ def process(f, confirmed_at, pickup):
         s.setdefault("protected_baseline",g.occupied)
         f.evidence_frame("start",view)
         f.persist()
-    if s.get("chest_check") and not (DATA/"DISABLE_CHESTS").exists():
-        for i in list(s["chest_check"]):
-            if time.monotonic()-confirmed_at>12:
-                break
-            current=m.park(f,True)
-            if not visible(current) or m.grid(f,m.translated(current)).count!=f.last_count:
-                raise Blocked("开箱前的右侧背包待核")
-            card=m.read_slot(f,i,current,shifted=True)
-            if card.inside and card.inside<=60-f.last_count:
-                m.collect_chest(f,i,card,shifted=True)
-            s["chest_check"].remove(i)
-            f.persist()
+    if daily_chests.pending(f):
+        if rv.login_bag(raw):
+            raise Blocked("独立背包仅支持拾取，未对宝箱发送操作")
+        from .chest_burst import field_boxes
+        field_boxes(f,shifted=True)
         raw,view,g=stable_after_hover(f)
     elif pickup and g.count<60:
         check=f.frame()
         if (not visible(check) or time.monotonic()-confirmed_at>10 or
-                m.grid(f,m.translated(check)).cells!=g.cells):
+                m.grid(f,view_of(check)).cells!=g.cells):
             raise Blocked("空格前右侧背包发生变化")
         f.before_pickup(check,g,g.count)
         f.dev.key("SPACE")
         f.last_pick=time.monotonic()
         f.after_pickup_key()
-        pause(.65)
-        observed=f.frame()
+        intermediate=pickup_observations(f)
+        observed=intermediate[-1]
         after,latest,post=stable(f)
         f.evidence_frame(s["pickup_intent"]["label"]+"-after",after)
         slots=vis.new_slots(g,post)
@@ -87,7 +88,8 @@ def process(f, confirmed_at, pickup):
             raise Blocked("空格后背包发生非新增变化，保留回执")
         # Preserve native toast/log positions while comparing normalized bag grids.
         latest[520:918,:233]=observed[520:918,:233]
-        items=f.record_harvest(view,latest,raw_before=check,observed=observed,shifted=True)
+        items=f.record_harvest(view,latest,raw_before=check,observed=observed,shifted=True,
+                               log_frames=[check,*intermediate,after])
         if not items:
             f.owner.emit("拾取检查","已按一次空格，背包占格未变",before=g.count,after=g.count,mode=f.mode)
         s.pop("pickup_intent")

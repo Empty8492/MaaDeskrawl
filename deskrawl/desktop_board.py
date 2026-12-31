@@ -79,6 +79,8 @@ class BoardAPI:
         safe = {key: prefs[key] for key in keys if type(prefs.get(key)) is bool}
         if prefs.get('interval') in (2, 5, 15, 30):
             safe['interval'] = prefs['interval']
+        if prefs.get('appearance') in ('light', 'dark', 'system'):
+            safe['appearance'] = prefs['appearance']
         return safe
 
     def preferences(self):
@@ -194,15 +196,30 @@ class BoardAPI:
             return {'ok':True,'message':'已请求暂停灰 4 输入' if pause else '已请求停止灰 4 助手，游戏继续运行'}
 
 
+def _appearance_background(appearance):
+    dark = appearance == 'dark'
+    if appearance == 'system':
+        try:
+            import winreg
+            key = r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as settings:
+                dark = winreg.QueryValueEx(settings, 'AppsUseLightTheme')[0] == 0
+        except (ImportError, OSError):
+            pass
+    return '#18181b' if dark else '#f5f5f7'
+
+
 def open_board(*, readonly=False, hidden=False, on_start=None):
     import webview
     if not UI.is_file():raise FileNotFoundError(UI)
     # WebView2 NavigateToString also counts URI encoding overhead. The built
     # file is self-contained and a file URI requires no loopback listener.
     api=BoardAPI(BASE/'runtime',readonly=readonly)
+    appearance = api.preferences().get('appearance', 'system')
+    url = f'{UI.resolve().as_uri()}#appearance={appearance}'
     title='MaaDeskrawl  ·  双游戏看板'
-    window=webview.create_window(title,url=UI.resolve().as_uri(),js_api=api,width=1320,height=872,
-                                 min_size=(710,520),background_color='#101114',
+    window=webview.create_window(title,url=url,js_api=api,width=1320,height=872,
+                                 min_size=(710,520),background_color=_appearance_background(appearance),
                                  hidden=hidden,text_select=True)
     webview.start(on_start,window if on_start else None,gui='edgechromium',private_mode=True,debug=False)
 

@@ -17,6 +17,7 @@ class Supervisor(unittest.TestCase):
         history=[]
         state={"fg":45,"ticks":1,"working":0,"overlap":False}
         user=Mock()
+        user.FindWindowExW.return_value=0
         user.GetForegroundWindow.side_effect=lambda:state['fg']
         user.GetAsyncKeyState.return_value=0
         user.IsWindow.return_value=user.IsWindowVisible.return_value=True

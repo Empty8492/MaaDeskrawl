@@ -1,8 +1,17 @@
 """Native bulk corrosion, scoped to the user's existing inventory-only filter."""
 import time
-from . import tbh_vision as V
+from . import automation, tbh_vision as V
 from .device import Blocked
 
+
+
+def _corrosion_click(w, click, *args, **kwargs):
+    """Serialize each cube input with preference saves, never a whole batch."""
+    with automation.locked(w.path.parent):
+        if not w.auto_corrode:
+            return False
+        click(*args, **kwargs)
+        return True
 
 
 def current_cube(w,f):
@@ -28,17 +37,18 @@ def current_cube(w,f):
             def continuous(im):
                 return (guard(im) and V.locate(im,'cube-auto-on') is not None
                         and V.locate(im,'cube-empty') is not None)
-            w.click_tpl('cube-convert',now,continuous,
+            _corrosion_click(w,w.click_tpl,'cube-convert',now,continuous,
                         lambda:w.intent('腐蚀',now,pollution=cube_balance(w,now),
                                         bag=w.s.get('fill_before')))
             return False
-        w.click_tpl('cube-auto-fill',now,guard,lambda:w.persist(fill_sent=True,fill_before=w.state.get('bag_used')) )
+        _corrosion_click(w,w.click_tpl,'cube-auto-fill',now,guard,
+                         lambda:w.persist(fill_sent=True,fill_before=w.state.get('bag_used')))
         return False
     if not w.s.get('fill_sent'):
         return w.hold_at('进入魔方时已有投料，等待核对原有物品',now)
     def loaded(im):
         return guard(im) and V.locate(im,'cube-auto-on') is not None and V.locate(im,'cube-empty') is None
-    w.click_tpl('cube-convert',now,loaded,lambda:w.intent('腐蚀',now,pollution=cube_balance(w,now),
+    _corrosion_click(w,w.click_tpl,'cube-convert',now,loaded,lambda:w.intent('腐蚀',now,pollution=cube_balance(w,now),
                                                        bag=w.s.get('fill_before')))
     return False
 
@@ -86,8 +96,9 @@ def settle(w,f,pending):
     if confirmation and confirm and not pending.get('confirmed'):
         if any(token in text for token in ('购买','付费','钻石','合成','炼金术')):
             return w.hold_at('批量确认窗口含有其他交易或配方',f)
-        w.click_word(confirm,lambda im: V.locate(im,'cube-corrosion-mode') is not None,
-                     lambda:w.persist(pending={**pending,'confirmed':True}),source=f)
+        if not _corrosion_click(w,w.click_word,confirm,lambda im: V.locate(im,'cube-corrosion-mode') is not None,
+                                lambda:w.persist(pending={**pending,'confirmed':True}),source=f):
+            return w.hold_at('自动腐蚀已关闭，未确认原有腐蚀请求，请核对弹窗',f)
         return False
     official=bool(result_box(f)) or (any(s in text for s in ('处理结果','腐蚀结果')) and ('处理次数' in text or '腐蚀' in text))
     native=False
@@ -113,7 +124,9 @@ def settle(w,f,pending):
     details=('处理 '+str(count)+' 个' if count is not None else '处理数量待核')
     if added is not None:details+=' · 污染度 +'+str(added)
     w.receipt('腐蚀',message+' · '+details,f,
-              transition={'stage':'close_result' if official else 'deposit','visited':[],'fill_sent':False},
+              transition={'stage':'close_result' if official else 'deposit',
+                          'result_next_stage':'deposit' if official else None,'visited':[],'tab_edges':[],
+                          'fill_sent':False,'fill_before':None},
               count=count,gain=added,before=pending.get('pollution'),after=amount)
     if official:
         return close_result(w,w.dev.frame())
@@ -124,19 +137,21 @@ def settle(w,f,pending):
 
 def run(w,f):
     w.phase('背包整理','核实原生腐蚀配方及仓库排除设置')
+    if result_box(f):
+        return recover_result(w,f)
     if V.locate(f,'cube-corrosion-mode') and panel(f):
         return current_cube(w,f)
     if native_batch(w,f):return False
     if not panel(f):
-        w.click_tpl('cube',f,lambda im:V.hero(im) is not None)
+        _corrosion_click(w,w.click_tpl,'cube',f,lambda im:V.hero(im) is not None)
         return False
     if not V.locate(f,'cube-corrosion-mode'):
         if not V.locate(f,'cube-empty'):
             return w.hold_at('切换魔方配方前未确认九格为空',f)
         if V.locate(f,'cube-corrosion-option'):
-            w.click_tpl('cube-corrosion-option',f,panel)
+            _corrosion_click(w,w.click_tpl,'cube-corrosion-option',f,panel)
         elif V.locate(f,'cube-recipe-menu'):
-            w.click_tpl('cube-recipe-menu',f,panel)
+            _corrosion_click(w,w.click_tpl,'cube-recipe-menu',f,panel)
         else:raise Blocked('未识别魔方腐蚀配方')
         return False
     raise Blocked('未确认 TBH 原生腐蚀界面')
@@ -199,50 +214,53 @@ def native_batch(w,f):
     guard=word_guard(f,[title,mode],scope)
     batch=w.text.exactly(words,'批量处理','批量腐蚀')
     if batch and batch.y>mode.y and abs(batch.x-title.x)<260:
-        w.click_word(batch,guard,lambda:w.intent('腐蚀',f,pollution=w.state.get('pollution')),source=f)
+        _corrosion_click(w,w.click_word,batch,guard,lambda:w.intent('腐蚀',f,pollution=w.state.get('pollution')),source=f)
         return True
     none=next((q for q in words if q.text in ('没有可处理的物品','没有符合条件的物品','无可腐蚀物品')),None)
     if none:
         w.emit('腐蚀','原生筛选没有可处理物品',count=0)
-        w.persist(stage='deposit',visited=[],fill_sent=False)
+        w.persist(stage='deposit',visited=[],tab_edges=[],fill_sent=False,fill_before=None)
         return True
     return False
 
 
 
+def recover_result(w,frame):
+    """An unattributed result can be dismissed, but cannot settle a transaction."""
+    if w.s.get('pending') or w.s.get('fill_sent'):
+        return w.hold_at('结果窗与未完成的操作并存，保留现场待核',frame)
+    if not result_box(frame):
+        raise Blocked('未确认批量腐蚀结果窗口')
+    w.persist(stage='close_result',result_next_stage='scan',previous_harvest=None,
+              review_cards=[],visited=[],tab_edges=[],fill_before=None)
+    return close_result(w,frame)
+
+
 def close_result(w,frame):
+    # A close_result checkpoint predating result_next_stage was written with
+    # the corrosion receipt. An unattributed result always saves 'scan' first.
+    next_stage=w.s.get('result_next_stage')
+    if next_stage is None:
+        receipt=w.s.get('last_receipt') or {}
+        next_stage='deposit' if w.s.get('stage')=='close_result' and receipt.get('operation')=='腐蚀' else 'scan'
+    if w.s.get('pending') or next_stage not in ('scan','deposit'):
+        return w.hold_at('结果窗关闭后的操作待核',frame)
     p=result_box(frame)
     if p is not None:
-        # The other button is "再来一次". Only the right-hand 确认 can be used.
         point=V.offset(p,(70,321))
         def confirmed(im):
-            return result_box(im)==p and V.near(im,'cube-result-confirm',point,5,.87)
+            return (result_box(im)==p and V.near(im,'cube-title',V.offset(p,(0,-48)))
+                    and V.near(im,'cube-result-confirm',point,5,.87))
         if not confirmed(frame):
             raise Blocked('结果页右侧确认按钮待核')
         w.dev.click(point,confirmed)
-        if result_box(w.dev.frame()):raise Blocked('等待结果关闭')
-        w.persist(stage='deposit')
-        return False
-    words=w.text.words(frame)
-    title=next((q for q in words if q.text in ('处理结果','腐蚀结果','批量处理结果')),None)
-    if title is None:
-        if panel(frame):
-            w.click_tpl('cube-close',frame,panel)
-            w.persist(stage='deposit')
-            return False
-        return w.hold_at('批量结果已记账，未确认已返回原生物品界面',frame)
-    visible=lambda im: any(abs(q.x-title.x)<12 and abs(q.y-title.y)<12 and q.text==title.text for q in
-                            w.text.words(im,(title.x-115,title.y-30,title.x+115,title.y+30)))
-    choice=w.text.exactly(words,'关闭','确定','返回')
-    if choice and choice.y>title.y:
-        w.click_word(choice,visible,source=frame)
-    else:
-        region=(title.x+60,title.y-22,min(frame.shape[1],title.x+250),title.y+23)
-        p=V.locate(frame,'cube-close',region,.89)
-        if p is None:return w.hold_at('腐蚀结果已记录，结果窗口的关闭入口待核',frame)
-        w.dev.click(p,lambda im:visible(im) and V.near(im,'cube-close',p,4,.86))
-    now=w.dev.frame()
-    if visible(now):raise Blocked('等待腐蚀结果窗口关闭')
-    if panel(now):w.click_tpl('cube-close',now,panel)
-    w.persist(stage='deposit')
+        frame=w.dev.frame()
+    # The dimmed cube title, bag, bank and battle HUD are visible even while
+    # the modal is open. Require exposed controls belonging to the recipe.
+    cube=V.locate(frame,'cube-title')
+    if (not cube or V.locate(frame,'cube-result-title')
+            or not V.near(frame,'cube-corrosion-mode',V.offset(cube,(-91,55)))
+            or not V.near(frame,'cube-convert',V.offset(cube,(91,332)))):
+        raise Blocked('等待确认结果已关闭并返回腐蚀配方')
+    w.persist(stage=next_stage,result_next_stage=None)
     return False

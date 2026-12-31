@@ -56,15 +56,33 @@ export type Show = (detail: Detail) => void
 export type Ask = (cmd: Command) => void
 export function Logo() {
   return (
-    <svg className="logo" aria-hidden="true" viewBox="0 0 32 30" shapeRendering="crispEdges">
-      <path fill="#DA892D" d="M3 3H27V6H30V26H27V28H4V26H2V6H3Z" />
-      <path fill="#5A341C" d="M6 8H26V25H6Z" />
-      <path fill="#97501C" d="M5 10H27V23H5Z" />
-      <path fill="#FFCF70" d="M5 2H26V5H5ZM2 5H5V12H2ZM27 5H30V12H27ZM1 12H31V16H1ZM3 23H29V26H3Z" />
-      <path fill="#452719" d="M1 16H31V18H1ZM10 11H22V21H10Z" />
-      <path fill="#F8AF43" d="M7 5H10V12H7ZM22 5H25V12H22ZM6 17H9V23H6ZM23 17H26V23H23ZM12 12H20V20H12Z" />
-      <path fill="#FFEA9F" d="M12 12H20V14H12ZM3 13H6V15H3ZM7 5H10V7H7Z" />
-      <path fill="#2D211A" d="M15 15H17V18H15Z" />
+    <svg className="logo" aria-hidden="true" viewBox="0 0 40 40">
+      <defs>
+        <linearGradient id="vault-shell" x1="0" y1="0" x2=".8" y2="1">
+          <stop stopColor="#319f99" />
+          <stop offset="1" stopColor="#075657" />
+        </linearGradient>
+        <linearGradient id="vault-metal" x1=".5" y1="0" x2=".5" y2="1">
+          <stop stopColor="#fff0ae" />
+          <stop offset=".55" stopColor="#ffc660" />
+          <stop offset="1" stopColor="#ffac47" />
+        </linearGradient>
+      </defs>
+      <rect x="1" y="1" width="38" height="38" rx="11" fill="url(#vault-shell)" />
+      <path d="M5 18v-4a9 9 0 0 1 9-9h10" fill="none" stroke="#fff" strokeOpacity=".16" strokeLinecap="round" />
+      <rect x="7" y="13" width="26" height="19" rx="4" fill="#133d3d" opacity=".44" />
+      <path
+        fill="url(#vault-metal)"
+        d="M8 18v-2a6 6 0 0 1 6-6h12a6 6 0 0 1 6 6v2zm0 2h24v7a3 3 0 0 1-3 3H11a3 3 0 0 1-3-3z"
+      />
+      <path
+        d="M14 10.1q-2 1.4-2 6V18h3v-3q0-3 1-5Zm12 0q2 1.4 2 6V18h-3v-3q0-3-1-5ZM12 20h3v10h-3zm13 0h3v10h-3z"
+        fill="#995524"
+        opacity=".72"
+      />
+      <rect x="17" y="16.5" width="6" height="7.5" rx="1.6" fill="#fff1bb" />
+      <circle cx="20" cy="20" r="1.45" fill="#63371c" />
+      <path d="M31 4.5q.6 3.9 4.5 4.5-3.9.6-4.5 4.5Q30.4 9.6 26.5 9q3.9-.6 4.5-4.5" fill="#fff7d4" />
     </svg>
   )
 }

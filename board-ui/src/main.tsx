@@ -5,7 +5,8 @@ import { Command as Palette } from 'cmdk'
 import {
   Archive,
   Activity,
-  Gamepad2,
+  Flame,
+  BowArrow,
   ArrowUpRight,
   HardDrive,
   Layers,
@@ -26,8 +27,11 @@ import {
   automationDefaults,
   bridge,
   defaults,
+  deskrawlAutoChestDetail,
   gameNames,
   modeNames,
+  tbhAutoCorrodeDetail,
+  tbhStorageDetail,
   type AutomationCommand,
   type AutomationData,
   type AutomationSettings,
@@ -43,6 +47,7 @@ import {
   type Route,
 } from './model'
 import { Icons, Preferences, ItemIcon, Logo, Modal, Select, DateFilter, DetailDialog } from './parts'
+import { AppearanceSwitch, initialAppearance, useLook } from './Appearance'
 import Overview from './Overview'
 import Records from './Records'
 import { GameHub, type AskControl } from './Automation'
@@ -51,12 +56,13 @@ import LootLedger from './LootLedger'
 import { includedLoot, lootQuality } from './lootModel'
 import './style.css'
 import './loot.css'
+import './motion.css'
 
 const nav = {
   home: LayoutDashboard,
   loot: Layers,
-  deskrawl: Gamepad2,
-  taskbarhero: Gamepad2,
+  deskrawl: Flame,
+  taskbarhero: BowArrow,
   runs: Swords,
   items: Package,
   sales: Wallet,
@@ -66,9 +72,13 @@ const nav = {
   'automation-settings': Settings2,
 }
 const controls: Record<Exclude<Command, AutomationCommand>, [string, string]> = {
+  'warehouse-chests-deskrawl': [
+    '清理仓库宝箱',
+    '本次手动清箱独立于日常自动开箱设置。逐页取出免费且未锁定的宝箱，每批最多取空格的一半，按内含数量预留空间。整批开完后读日志。商店会一键出售全背包未锁定的普通、优秀、稀有装备，包括原有物品。普通角色传奇分解为材料，仆从和特殊装备保留，最后全部存入并回灰 4。',
+  ],
   'start-gray': [
     '启动灰 4 助手',
-    '将启用进包、开箱、商店出售和白名单入库。请确认游戏已在炼狱灰 4，背包中只保留已锁定的装备和自动消耗品。',
+    '将启用进包、商店出售和白名单入库。请确认游戏已在炼狱灰 4，背包中只保留已锁定的装备和自动消耗品。',
   ],
   'stop-gray': ['停止灰 4 助手', '停止灰 4 收存和输入。两个游戏、双窗口观察和已有记录都会保留。'],
   'pause-gray': ['暂停灰 4 输入', '暂停灰 4 的拾取、交易和收存。两个游戏仍可原生战斗。'],
@@ -80,8 +90,20 @@ const controls: Record<Exclude<Command, AutomationCommand>, [string, string]> = 
   'stop-observer': ['停止双窗口观察', '将停止两款游戏的画面采集。灰 4 助手单独运行，不会随观察器一起停止。'],
 }
 
-function commandCopy(action: Command, settings: AutomationSettings): [string, string] {
+function autoChestCopy(enabled?: boolean) {
+  if (typeof enabled !== 'boolean') return '当前无法读取桌面破坏神的宝箱自动开启设置。'
+  return enabled
+    ? '已启用宝箱自动开启。仅开启本趟新增且件数明确、未锁定的普通、银色和金色免费宝箱，含回城补开。只标最少件数的宝箱和神话宝箱原样保留。'
+    : '宝箱自动开启已关闭，日常新捡且来源已核实、未锁定的宝箱原样存仓。'
+}
+
+function commandCopy(action: Command, saved: Partial<AutomationSettings>): [string, string] {
+  if (action === 'start-gray' || action === 'resume-gray') {
+    const [name, copy] = controls[action]
+    return [name, copy + autoChestCopy(saved.deskrawl_auto_chests)]
+  }
   if (action in controls) return controls[action as keyof typeof controls]
+  const settings = { ...automationDefaults, ...saved }
   const [verb, target] = (action as AutomationCommand).split('-')
   const game = target === 'deskrawl' ? '桌面破坏神' : target === 'tbh' ? 'TBH' : '双挂'
   const name = { start: '启动', resume: '继续', pause: '暂停', stop: '停止' }[verb] + game
@@ -92,9 +114,17 @@ function commandCopy(action: Command, settings: AutomationSettings): [string, st
   if (target !== 'deskrawl')
     detail.push(modeNames[settings.tbh_mode] + ' · 每 ' + settings.tbh_minutes + ' 分钟开箱。')
   if (target !== 'tbh' && settings.deskrawl_mode === 'rift50')
-    detail.push('神话裂隙 50 每次进入消耗 3 个炼狱头骨。')
-  if (target !== 'deskrawl')
-    detail.push('背包剩 ' + settings.tbh_free + ' 格或更少时，按游戏筛选批量腐蚀整包，再存入仓库。')
+    detail.push('神话裂隙 50 每次通关结算消耗 3 个炼狱头骨。')
+  if (target !== 'tbh')
+    detail.push(
+      autoChestCopy(saved.deskrawl_auto_chests),
+      '回城后一键出售全背包普通、优秀、稀有装备，含原有未锁定装备。确认普通角色传奇后批量分解，剩余物品存仓。',
+    )
+  if (target !== 'deskrawl') {
+    const autoCorrode = saved.tbh_auto_corrode
+    if (typeof autoCorrode === 'boolean') detail.push(`TBH 自动腐蚀${autoCorrode ? '已开启' : '已关闭'}。`)
+    detail.push(tbhStorageDetail(settings.tbh_free, autoCorrode))
+  }
   return [name, detail.join('')]
 }
 
@@ -105,7 +135,8 @@ function useData() {
   const previous = useRef(''),
     requesting = useRef<Promise<void> | undefined>(undefined),
     prefsLoaded = useRef(false)
-  const [prefs, save] = useState(defaults)
+  const [prefs, save] = useState(() => ({ ...defaults, appearance: initialAppearance() }))
+  const writingPrefs = useRef(Promise.resolve())
   const refresh = useCallback(async (manual = false, afterPending = false) => {
     const api = bridge()
     if (!api || (requesting.current && !afterPending)) return
@@ -152,10 +183,15 @@ function useData() {
   function change(p: Partial<Prefs>) {
     const next = { ...prefs, ...p }
     save(next)
-    if (!data?.readonly)
-      bridge()
-        ?.save_preferences(next)
-        .catch(() => toast.error('偏好设置仅在本次窗口生效'))
+    const api = bridge()
+    if (api && !data?.readonly)
+      writingPrefs.current = writingPrefs.current
+        .then(async () => {
+          if (!(await api.save_preferences(next))) throw new Error('无法保存看板偏好')
+        })
+        .catch(() => {
+          toast.error('偏好设置仅在本次窗口生效')
+        })
   }
   return { data, error, busy, prefs, change, refresh }
 }
@@ -278,6 +314,14 @@ function Settings({
   return (
     <Modal title="看板偏好" subtitle="这些选项只影响看板的显示。" close={close}>
       <div className="pref-row">
+        <span>外观</span>
+        <AppearanceSwitch
+          value={prefs.appearance}
+          onChange={(appearance) => change({ appearance })}
+          label="偏好外观"
+        />
+      </div>
+      <div className="pref-row">
         <span>记录刷新间隔</span>
         <Select
           label="记录刷新间隔"
@@ -320,14 +364,12 @@ function Rules({ close, auto }: { close: () => void; auto: boolean }) {
       <div className="rules">
         <section>
           <h3>01　商店出售</h3>
-          <p>
-            只勾选装备、普通、优秀、稀有，确认未勾选消耗品。批量出售后，再核对普通角色传奇。传奇仆从装备保留。
-          </p>
+          <p>商店一键出售全背包未锁定的普通、优秀、稀有装备，包括原有物品。消耗品必须取消勾选。</p>
         </section>
         <section>
-          <h3>02　白名单入库</h3>
+          <h3>02　分解和入库</h3>
           <p>
-            远古传奇、神圣、黑雾、传奇仆从装备、宏伟及以上符文、传奇缰绳和明确材料逐件复核。未确认的物品留在背包。
+            普通角色传奇批量分解，传奇仆从和特殊装备保留。分解范围不明确时跳过分解。其余物品全部存入，保留锁定物品和自动药品。
           </p>
         </section>
         <section>
@@ -338,8 +380,18 @@ function Rules({ close, auto }: { close: () => void; auto: boolean }) {
           <h3>04　焦点与观察</h3>
           <p>
             两款游戏共用前台键鼠。挂机设置中可限制切窗范围。
-            {auto ? '旧版灰 4 助手仍按原定时开箱交还设置运行。' : ''}
+            {auto ? '旧版灰 4 助手仍按原设置在 TBH 定时开箱后尝试切回灰 4。' : ''}
           </p>
+        </section>
+        <section>
+          <h3>日常宝箱</h3>
+          <p>宝箱自动开启默认关闭，可在「挂机设置」中修改。{deskrawlAutoChestDetail}</p>
+          <p>「清理仓库宝箱」是独立的手动任务，需要单独确认。</p>
+        </section>
+        <section>
+          <h3>TBH 背包整理</h3>
+          <p>背包剩余空格为整理阈值或更少时触发。自动腐蚀默认关闭，可在「挂机设置」中修改。</p>
+          <p>{tbhAutoCorrodeDetail}</p>
         </section>
       </div>
     </Modal>
@@ -355,12 +407,12 @@ function Confirm({
   action: Command
   close: () => void
   onUpdate: () => void
-  settings: AutomationSettings
+  settings?: Partial<AutomationSettings>
   saveFirst?: Partial<AutomationSettings>
 }) {
   const [sending, setSending] = useState(false)
   const [label, message] = commandCopy(action, { ...settings, ...saveFirst })
-  const dangerous = action.startsWith('stop-')
+  const dangerous = action.startsWith('stop-') || action === 'warehouse-chests-deskrawl'
   async function send() {
     if (sending) return
     setSending(true)
@@ -407,6 +459,7 @@ function Confirm({
 
 function App() {
   const { data, error, busy, prefs, change, refresh } = useData()
+  const look = useLook(prefs.appearance)
   const [route, setRoute] = useState<Route>({ page: 'home' })
   const [span, filter] = useState<DateSpan>({})
   const [dialog, setDialog] = useState<'search' | 'settings' | 'rules' | null>(null)
@@ -501,6 +554,7 @@ function App() {
         aria-label={label}
         aria-current={route.page === page ? 'page' : undefined}
         className="nav-button"
+        data-page={page}
         onClick={() => go({ page })}
       >
         <I size={18} />
@@ -534,6 +588,7 @@ function App() {
               <div className="nav-group">TBH</div>
               {navButton('taskbarhero')}
               {navButton('tbh')}
+              <div className="nav-group">双挂管理</div>
               {navButton('automation')}
               {navButton('automation-settings')}
             </nav>
@@ -574,7 +629,7 @@ function App() {
             </footer>
           </aside>
           <main ref={main}>
-            <div className="content">
+            <div className="content" data-page={route.page}>
               <header>
                 <div className="heading">
                   <button
@@ -587,6 +642,11 @@ function App() {
                   <h1>{pages[route.page]}</h1>
                 </div>
                 <div className="tools">
+                  <AppearanceSwitch
+                    value={prefs.appearance}
+                    onChange={(appearance) => change({ appearance })}
+                    label="看板外观"
+                  />
                   <button
                     className="search-trigger"
                     aria-label="搜索记录或页面 Ctrl K"
@@ -642,7 +702,7 @@ function App() {
                   ask={ask}
                 />
               ) : route.page === 'automation-settings' ? (
-                <AutomationSettingsPage data={data} onSaved={() => refresh()} />
+                <AutomationSettingsPage data={data} onSaved={() => refresh(false, true)} />
               ) : (
                 <Records
                   key={[route.nonce, span.from, span.to].join('-')}
@@ -671,13 +731,13 @@ function App() {
           {action && (
             <Confirm
               action={action}
-              settings={{ ...automationDefaults, ...data.automation?.settings }}
+              settings={data.automation?.settings}
               saveFirst={pending?.settings}
               close={() => setPending(undefined)}
               onUpdate={() => refresh()}
             />
           )}
-          <Toaster theme="dark" position="bottom-right" richColors closeButton duration={3200} />
+          <Toaster theme={look} position="bottom-right" richColors closeButton duration={3200} />
         </div>
       </Icons.Provider>
     </Preferences.Provider>

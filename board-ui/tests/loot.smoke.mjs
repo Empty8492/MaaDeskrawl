@@ -11,7 +11,11 @@ const exe = [
 
 const browser = await chromium.launch({ executablePath: exe, headless: true })
 try {
-  const context = await browser.newContext({ viewport: { width: 1320, height: 850 }, locale: 'zh-CN' })
+  const context = await browser.newContext({
+    viewport: { width: 1320, height: 850 },
+    locale: 'zh-CN',
+    reducedMotion: 'reduce',
+  })
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))

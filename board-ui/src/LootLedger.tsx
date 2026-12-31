@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import {
   ChevronLeft,
+  ScanSearch,
   ChevronRight,
   Download,
   Layers,
@@ -226,19 +227,28 @@ export default function LootLedger({
       {!showExcluded && (
         <dl className="loot-summary" aria-label="收获汇总">
           <div>
-            <dt>已记录的入包数量</dt>
+            <dt>
+              <Package size={18} aria-hidden="true" />
+              已记录的入包数量
+            </dt>
             <dd>
               {fmt(stats.quantity)} <small>件</small>
             </dd>
           </div>
           <div>
-            <dt>叠入已有格位</dt>
+            <dt>
+              <Layers size={18} aria-hidden="true" />
+              叠入已有格位
+            </dt>
             <dd>
               {fmt(stats.stacked)} <small>件</small>
             </dd>
           </div>
           <div>
-            <dt>待核实记录</dt>
+            <dt>
+              <ScanSearch size={18} aria-hidden="true" />
+              待核实记录
+            </dt>
             <dd>
               {fmt(stats.pending)} <small>条</small>
             </dd>

@@ -75,6 +75,34 @@ class MapNavigationTests(unittest.TestCase):
                 self.assertFalse(result["gray4"])
                 self.assertIsNone(result["go"])
 
+    def test_selected_card_behind_world_map_banner_requires_visible_digit_and_anchors(self):
+        frame = _frame(detail=False)
+        x, y = 565, 58
+        for name, dx, dy in (("gray_crown_name", 0, 0), ("stage_four", 82, 2),
+                             ("card_corner", 101, -9), ("detail_enemy", 3, 52),
+                             ("special_drops", 12, 253), ("go_label", 23, 336),
+                             ("go_corner", -66, 329)):
+            _paste(frame, name, x + dx, y + dy)
+        frame[y:y + 8, x:x + 96] = 0
+        self.assertEqual(analyze(frame)["go"], (x + 47, y + 350))
+        for dx, dy in ((82, 8), (3, 52), (101, -9), (12, 253)):
+            missing = frame.copy()
+            missing[y + dy:y + dy + 17, x + dx:x + dx + 39] = 0
+            self.assertFalse(analyze(missing)["gray4"])
+        _paste(frame, "stage_four", x + 97, y + 2)
+        self.assertFalse(analyze(frame)["gray4"])
+
+    def test_hover_scale_preserves_the_verified_go_position(self):
+        frame = _frame(go=False)
+        _paste(frame, "go_corner", 215, 461)
+        label = cv2.imdecode(np.fromfile(_ASSETS / "go_label.png", dtype=np.uint8), 1)
+        hover = cv2.resize(label, None, fx=1.04, fy=1.04, interpolation=cv2.INTER_CUBIC)
+        h, w = hover.shape[:2]
+        frame[468:468 + h, 305:305 + w] = hover
+        self.assertEqual(analyze(frame)["go"], (330, 483))
+        frame[461:474, 215:239] = 0
+        self.assertIsNone(analyze(frame)["go"])
+
     def test_button_evidence_is_required_separately(self):
         missing = _frame(go=False)
         disabled = _frame()

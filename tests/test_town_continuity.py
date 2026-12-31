@@ -39,6 +39,18 @@ class HoverRegression(TestCase):
                 self.assertFalse(stash._same_item(stash._tile(before,stash.point(i)),hover,hover=True),i)
 
 
+    def test_gold_hover_checks_only_exact_art_and_does_not_count_as_receipt(self):
+        folder=DATA/'replays'/'prior'
+        paths=[folder/p for p in ('stash-3-before.png','stash-unverified-33.png')]
+        if not all(p.is_file() for p in paths):
+            self.skipTest('需要本机金条悬停实机截图')
+        before,detail=(cv2.imdecode(np.fromfile(p,np.uint8),1) for p in paths)
+        hover=stash._tile(detail,stash.point(32))
+        self.assertEqual([i for i in range(60)
+                          if stash._same_item(stash._tile(before,stash.point(i)),hover,hover=True)],[32])
+        self.assertFalse(stash._same_item(stash._tile(before,stash.point(32)),hover))
+
+
 class ContinueCombat(TestCase):
     def setUp(self):
         temp=TemporaryDirectory()
@@ -56,6 +68,95 @@ class ContinueCombat(TestCase):
         self.w._open('rift50')
         self.f=self.w.farm
         self.frame=np.zeros((1068,1920,3),np.uint8)
+
+    def test_ground_warning_never_drops_items_or_repeats_pickup(self):
+        t=self.f.stash
+        s=self.f.session
+        self.w.target='gray4'
+        s.update(stage='arrival',returned=True)
+        with patch('deskrawl.rift_worker.rv.travel_warning',return_value=True), patch.object(
+                t,'_selected_gray_map',return_value=True), patch.object(self.f,'frame',return_value=self.frame):
+            self.assertTrue(t.travel_interrupted(self.frame))
+            self.assertEqual(s['stage'],'ground')
+            self.dev.key.assert_not_called()
+            s.pop('gate_recheck')
+            s.update(stage='arrival',ground_checked=True)
+            self.assertTrue(t.travel_interrupted(self.frame))
+            self.assertEqual(s['stage'],'hold')
+            self.dev.key.assert_called_once_with('M')
+            self.dev.click.assert_not_called()
+            self.assertTrue(self.w.can_rejoin_gray())
+            s['pending_item']={'label':'unknown'}
+            self.assertFalse(self.w.can_rejoin_gray())
+
+    def test_another_ground_pickup_requires_new_verified_space_and_a_warning(self):
+        self.w.target="gray4"
+        self.f.last_count=56
+        s=self.f.session
+        receipt={"destination":8,"freed":1,"after":{"bag":56}}
+        t=self.f.stash
+        with patch("deskrawl.rift_worker.rv.travel_warning",return_value=True),patch.object(
+                t,"_selected_gray_map",return_value=True),patch.object(self.f,"frame",return_value=self.frame):
+            for newer,expected in (([], "hold"),([{"freed":1}],"hold"),([receipt],"ground")):
+                s.update(stage="arrival",returned=True,ground_checked=True,ground_receipts=1,
+                         receipts=[receipt]+newer)
+                self.assertTrue(t.travel_interrupted(self.frame))
+                self.assertEqual(s["stage"],expected)
+            self.assertNotIn("ground_checked",s)
+            self.assertNotIn("ground_receipts",s)
+            self.dev.click.assert_not_called()
+            self.assertTrue(all(call.args==("M",) for call in self.dev.key.call_args_list))
+
+    def test_map_upper_edge_and_unsubmitted_storage_resume(self):
+        from deskrawl.mapnav import analyze
+        base=DATA/'v2/probe'
+        paths=[base/name for name in ('recent-map-hold.png','post-sell-safe-0.png','post-sell-safe-1.png')]
+        if not all(p.is_file()for p in paths):self.skipTest('需要本机地图和城镇样本')
+        world,a,b=[cv2.imdecode(np.fromfile(p,np.uint8),1) for p in paths]
+        self.assertTrue(analyze(world)['hover4'])
+        wrong=world.copy()
+        wrong[372:395,1179:1193]=0
+        self.assertFalse(analyze(wrong)['hover4'])
+        self.f.last_count=60
+        s=self.f.session
+        s.update(stage='map',recovery_from='map',bag_blocked=True,route_only=True,
+                 returned=True,merchant_checked=True,new_slots={'14':'source'},
+                 stash_plan={'14':dict(name='势不可挡护手',quality='远古传奇手套',source_key='source')})
+        with patch.object(self.f,'frame',side_effect=[a,b]),patch('deskrawl.rift_worker.pause'):
+            for key in ('pending_item','pending_deposit','navigation_intent','receipts','stash_reviewed','no_space'):
+                s[key]=True
+                self.assertFalse(self.f.stash._resume_unopened_storage(world))
+                s.pop(key)
+            self.dev.key.assert_not_called()
+            self.assertTrue(self.f.stash._resume_unopened_storage(world))
+            self.assertEqual(s['stage'],'town')
+            self.assertTrue(s['storage_rechecked'])
+            self.dev.key.assert_called_once_with("M")
+            self.dev.click.assert_not_called()
+
+    def test_shop_exit_anchor_cannot_click_or_retry_bulk_sale(self):
+        paths=[DATA/'v2/probe'/f'post-sell-safe-{i}.png' for i in (0,1)]
+        if not all(p.is_file() for p in paths):self.skipTest('缺少商店关窗双帧样本')
+        a,b=(cv2.imdecode(np.fromfile(p,np.uint8),1) for p in paths)
+        self.assertEqual(town.roof(a),(1090,922))
+        self.assertEqual(town.roof(a),town.roof(b))
+        no_chest=a.copy()
+        no_chest[859:937,1047:1124]=0
+        self.assertIsNone(town.roof(no_chest))
+        self.f.last_count=60
+        s=self.f.session
+        s.update(stage='recover_gray',returned=True,recovery_from='sell',bulk_checked=['0.0'],
+                 bulk_skipped=['0.0'],recovery_reason='尚未确认回城后的背包位置',
+                 new_slots={'15':'source'},protected_baseline=[0,1])
+        with patch.object(self.f,'frame',return_value=b),patch('deskrawl.combat_recovery.pause'):
+            rw.recovery.step(self.w,a)
+            self.assertEqual(s['stage'],'sell')
+            self.assertEqual(s['new_slots'],{'15':'source'})
+            self.assertEqual(s['protected_baseline'],[0,1])
+            self.assertEqual(s['bulk_checked'],['0.0'])
+            self.assertTrue(s['shop_anchor_resumed'])
+            self.dev.key.assert_not_called()
+            self.dev.click.assert_not_called()
 
     def test_replay_ring_passes_all_preclick_checks_only_once(self):
         before,detail,final=map(capture,['stash-1-before','stash-1-detail','paused-bank'])
@@ -213,7 +314,7 @@ class ContinueCombat(TestCase):
             self.assertEqual(s["stage"],"rift_gate")
             step(hud)
         self.assertEqual(s["stage"],"farm")
-        self.assertEqual(w.route["await_skull_receipt"],90)
+        self.assertEqual(w.route["skull_balance"], {"balance": 90, "clears": 0})
 
     def test_scheduler_interruption_waits_for_end_and_skips_merchant(self):
         from deskrawl import scheduler
@@ -259,6 +360,23 @@ class ContinueCombat(TestCase):
             self.w._act(False)
             self.assertEqual(self.w.farm.session["stage"],"recover_gray")
         self.dev.key.assert_not_called()
+        self.dev.click.assert_not_called()
+
+    def test_gray_log_is_opened_only_once_without_pickup(self):
+        self.w.target=self.f.mode="gray4"
+        self.w.gray_log_pending=True
+        self.f.trusted=True
+        self.f.session.update(stage="farm")
+        self.w.last_observed=self.frame
+        with patch.object(rw.vis,"lava",return_value=True),patch.object(
+                rw.vis,"combat_log",return_value=False),patch.object(
+                rw.vis,"overlay",return_value=False),patch.object(
+                rw.vis,"role",return_value=False),patch("deskrawl.rift_worker.pause"):
+            self.assertEqual(self.w.priority(),1)
+            self.w._act(False)
+            self.assertEqual(self.w.priority(),0)
+            self.w._act(False)
+        self.dev.key.assert_called_once_with("C")
         self.dev.click.assert_not_called()
 
     def test_no_recovery_across_unsettled_item_intents(self):

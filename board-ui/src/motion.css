@@ -1,0 +1,109 @@
+/* Keep data refreshes stationary. Only route surfaces and newly opened panels enter. */
+@keyframes desk-in {
+  from {
+    transform: translateY(5px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+@keyframes sheet-in {
+  from {
+    transform: translate(-50%, calc(-50% + 6px)) scale(0.985);
+  }
+  to {
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+@keyframes pop-in {
+  from {
+    transform: scale(0.975);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shell:not(.quiet) :is(.overview, .game-hub, .loot-ledger, .automation-fields, .records.panel) {
+    animation: desk-in 210ms var(--ease-out);
+  }
+  .shell:not(.quiet) .overview > :is(.lower, .strip) {
+    animation: desk-in 240ms var(--ease-out) 28ms backwards;
+  }
+  .button,
+  .primary,
+  .danger,
+  .nav-button,
+  .icon-btn,
+  .search-trigger {
+    transition:
+      background-color var(--duration),
+      color var(--duration),
+      border-color var(--duration),
+      transform 150ms var(--spring),
+      box-shadow var(--duration);
+  }
+  .shell :is(.button, .primary, .danger, .icon-btn, .search-trigger):enabled:active {
+    transform: scale(0.976);
+  }
+  .nav-button svg,
+  .strip-i,
+  .link svg,
+  .hub-links button svg:last-child,
+  .loot-recent-list button > svg,
+  .game .official-banner img {
+    transition: transform 220ms var(--spring);
+  }
+  .game:has(.game-hit:hover) {
+    transform: translateY(-2px);
+  }
+  .game:has(.game-hit:hover) .official-banner img {
+    transform: scale(1.012);
+  }
+  .nav-button:hover svg,
+  .strip button:hover .strip-i {
+    transform: translateY(-1px) scale(1.065);
+  }
+  .link:hover svg,
+  .hub-links button:hover svg:last-child,
+  .loot-recent-list button:hover > svg {
+    transform: translateX(2px);
+  }
+  .hub-toolbar .link:hover svg {
+    transform: translateX(-2px);
+  }
+  .modal[data-state='open'] {
+    animation: sheet-in 190ms var(--ease-out);
+  }
+  :is(.menu, .calendar)[data-state='open'] {
+    animation: pop-in 150ms var(--ease-out);
+    transform-origin: var(--radix-popper-transform-origin, center top);
+  }
+  tbody tr {
+    transition: background-color 130ms;
+  }
+}
+:root:has(.shell.quiet)
+  :is(
+    button,
+    button *,
+    button::after,
+    .appearance-switch::before,
+    .modal,
+    .menu,
+    .calendar,
+    .game,
+    .game .official-banner img,
+    tbody tr
+  ) {
+  animation: none !important;
+  transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
