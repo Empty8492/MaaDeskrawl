@@ -32,6 +32,38 @@ def replace_tile(target, dest_point, source, source_point):
     target[b-22:b+23, a-22:a+23] = source[y-22:y+23, x-22:x+23]
 
 
+class StackCounter(TestCase):
+    def setUp(self):
+        self.tile=np.full((45,45,3),30,np.uint8)
+        cv2.rectangle(self.tile,(33,26),(40,32),(255,255,255),1)
+        self.tile[26:38,39:41]=250
+        self.tile[37:39,33:41]=245
+        self.reader=Mock()
+
+    def test_clipped_digit_needs_three_matching_full_corner_readings(self):
+        self.reader._ocr.side_effect=[[("9",.99),("9.",.79)],[("9",.99)]*3]
+        self.assertEqual(_quantity(self.tile,self.reader),9)
+        first,second=self.reader._ocr.call_args_list
+        self.assertEqual(len(second.args[0]),3)
+        self.assertGreater(second.args[0][0].shape[1],first.args[0][0].shape[1])
+
+    def test_disagreement_low_scores_and_leading_strokes_stay_pending(self):
+        for bad in [("8",.99),("9",.91),("9.",.99),("19",.99)]:
+            self.reader._ocr.side_effect=[[("9",.99),("9.",.79)],[("9",.99)]*2+[bad]]
+            self.assertIsNone(_quantity(self.tile,self.reader))
+        for bad in [("8",.99),("19",.71),("9.",.99),("9.5",.80)]:
+            self.reader._ocr.return_value=[("9",.99),bad]
+            self.reader._ocr.side_effect=None
+            self.reader._ocr.reset_mock()
+            self.assertIsNone(_quantity(self.tile,self.reader))
+            self.reader._ocr.assert_called_once()
+        self.tile[26:38,27]=255
+        self.reader._ocr.reset_mock()
+        self.reader._ocr.return_value=[("9",.99),("9.",.79)]
+        self.assertIsNone(_quantity(self.tile,self.reader))
+        self.reader._ocr.assert_called_once()
+
+
 class Selection(TestCase):
     def test_hover_is_not_a_storage_receipt(self):
         from deskrawl.stash import _same_item

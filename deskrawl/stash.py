@@ -109,9 +109,28 @@ def _quantity(tile, reader):
     gray = np.clip((low[top:bottom, left:right] - 70)*2, 0, 255).astype(np.uint8)
     images = [np.pad(cv2.resize(im, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC),
                      ((4, 4), (5, 5))) for im in (letter, gray)]
-    votes = [int(v) for v, confidence in reader._ocr(images)
+    raw = reader._ocr(images)
+    votes = [int(v) for v, confidence in raw
              if confidence >= .92 and re.fullmatch(r'[1-9]\d{0,5}', v)]
-    return votes[0] if len(votes) == 2 and votes[0] == votes[1] else None
+    if len(votes) == 2 and votes[0] == votes[1]:
+        return votes[0]
+    # A tight crop can turn the tail of a digit into punctuation. Never
+    # strip it and accept the result. Require a fresh full-corner consensus.
+    if len(raw)!=2 or left<31 or np.count_nonzero(white[:14,:31])>3:
+        return None
+    (digit,score),(other,weak)=sorted(raw,key=lambda vote:vote[1],reverse=True)
+    if (not re.fullmatch(r'[2-9]',digit) or score<.97 or weak>=.92
+            or other!=digit+'.' or np.count_nonzero(low[:,30:43]>210)<18):
+        return None
+    corner=low[:,30:43]
+    neutral=high[:,30:43]-corner<28
+    broad=[((corner>limit)&neutral).astype(np.uint8)*255 for limit in (160,179)]
+    broad.append(np.clip((corner-70)*2,0,255).astype(np.uint8))
+    reread=reader._ocr([np.pad(cv2.resize(im,None,fx=3,fy=3,interpolation=cv2.INTER_CUBIC),
+                               ((4,4),(5,5))) for im in broad])
+    if len(reread)==3 and all(text==digit and confidence>=.97 for text,confidence in reread):
+        return int(digit)
+    return None
 
 
 def warehouse_grid(frame):
