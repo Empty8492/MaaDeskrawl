@@ -86,6 +86,42 @@ def _overlap(old,new):
                  if all(_same(a,b) for a,b in zip(old[-n:],new[:n]))),0)
 
 
+def _vertical_drift(a,b):
+    """Estimate the common subpixel scroll from the vertical text gradient."""
+    if a.shape!=(18,297,3) or b.shape!=a.shape:
+        return None
+    source=a.astype(np.float32)
+    delta=b.astype(np.float32)-source
+    if np.abs(delta).max()>34 or np.abs(delta).max(axis=2).mean()>2.6:
+        return None
+    # Antialiasing redistributes ink vertically. A changed stroke need not
+    # be bright, but leaves a local difference even after vertical averaging.
+    if np.abs(cv2.blur(delta,(1,5),borderType=cv2.BORDER_CONSTANT)).max()>10:
+        return None
+    gradient=source[2:]-source[:-2]
+    energy=np.sum(gradient*gradient)
+    if not energy:
+        return None
+    return float(np.sum(gradient*delta[1:-1])/energy)
+
+
+def _scroll_overlap(old,new):
+    if len(old)!=7 or len(new)!=7:
+        return 0
+    matches=[]
+    for n in (3,4,5):
+        offsets=[_vertical_drift(a,b) for a,b in zip(old[-n:],new[:n])]
+        if any(v is None or not .02<=v<=.10 for v in offsets) or max(offsets)-min(offsets)>.012:
+            continue
+        distinct=[]
+        for row in old[-n:]:
+            if all(cv2.absdiff(row,other).max()>60 for other in distinct):
+                distinct.append(row)
+        if len(distinct)>=3:
+            matches.append(n)
+    return matches[0] if len(matches)==1 else 0
+
+
 def _new_rows(old,new):
     if not old:
         return list(new)
@@ -96,6 +132,8 @@ def _new_rows(old,new):
         return []
     if len(old)<7 and forward==len(old) and len(new)>len(old):
         return list(new[forward:])
+    if forward<2:
+        forward=_scroll_overlap(old,new)
     # Two rows in order protect a screenful of old entries from being
     # mistaken for a new page. Ambiguous backward motion is left pending.
     if forward<2 or _overlap(new,old)>=forward:

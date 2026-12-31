@@ -186,6 +186,24 @@ class ReplayLogTests(TestCase):
         self.assertLess(delta.mean(),2)
         self.assertFalse(log._same(two,faint_three))
 
+    def test_three_distinct_rows_moving_together_anchor_four_gains(self):
+        before=log._rows(self._native_crop([1,2,3,4,5,6,7]))
+        after=log._rows(self._native_crop([5,6,7,8,9,9,10]))
+        def shift(row):
+            moved=np.concatenate((row[1:],row[-1:]))
+            return cv2.addWeighted(row,.77,moved,.23,0)
+        moved=tuple(map(shift,after[:3]))+after[3:]
+        self.assertFalse(log._same(before[-3],moved[0]))
+        self.assertEqual(len(log._new_rows(before,moved)),4)
+        self.assertIsNone(log._new_rows(moved,before))
+        self.assertIsNone(log._new_rows(before,moved[1:]+(after[-1],)))
+        self.assertIsNone(log._new_rows(before,(after[0],)+moved[1:]))
+        repeated=(before[-1],)*7
+        self.assertIsNone(log._new_rows(repeated,(shift(before[-1]),)*3+after[3:]))
+        changed=moved[2].copy()
+        changed[5:12,98:101,1]+=22
+        self.assertIsNone(log._new_rows(before,moved[:2]+(changed,)+moved[3:]))
+
     def test_real_game_capture(self):
         folder=Path(__file__).resolve().parents[1]/"runtime/probe"
         paths=[folder/(n+".png") for n in ("presync","acquired")]
