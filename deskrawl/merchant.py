@@ -78,6 +78,13 @@ def _verified_card(app,frame,slot):
     return card
 
 
+def reviewing_bag(session):
+    job=session.get('chest_job') or {}
+    return (session.get('stage')=='warehouse_chests' and job.get('active')
+            and job.get('step')=='review' and not job.get('intent')
+            and not any(session.get(k) for k in ('pending_item','pending_deposit','pickup_intent','navigation_intent')))
+
+
 def read_slot(app,slot,f,in_shop=False,shifted=False):
     moved=in_shop or shifted
     transform=normalized if in_shop else translated
@@ -92,6 +99,20 @@ def read_slot(app,slot,f,in_shop=False,shifted=False):
     app.dev.hover(pos)
     pause(.32)
     view=app.frame()
+    if (shifted and not in_shop and reviewing_bag(app.session)
+            and not vis.near(view,'bagfoot',1547,990,5,.78)):
+        # A comparison may cover the entire footer. Do not interpret the
+        # equipped item as the hovered one or grant any sale/salvage proof.
+        app.evidence_frame(f"comparison-covered-{slot+1}",view)
+        fresh=park(app,True)
+        if not shifted_bag(fresh) or shop(fresh):
+            raise Blocked('移开对比卡后未确认原背包')
+        restored=translated(fresh)
+        bag=grid(app,restored)
+        if (bag.count!=app.last_count or slot not in bag.occupied
+                or not origin(app,slot,restored,shop=True)):
+            raise Blocked('对比卡收起后原格或来源变化')
+        return Card('名称待核','待核','保留','对比卡遮挡背包，不参与分解')
     actual=transform(view) if moved else view
     card=_verified_card(app,actual,slot)
     if not in_shop and not card.inside:

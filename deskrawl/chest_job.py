@@ -442,6 +442,10 @@ def _bag(w):
             w.dev.key("I")
             pause(.8)
             raw=f.frame()
+        elif merchant.reviewing_bag(f.session):
+            # A tall comparison can cover the title and the footer together.
+            # Move off the item, then require the normal bag checks below.
+            raw=merchant.park(f,True)
     shifted=merchant.shifted_bag(raw)
     if not shifted and not vis.role(raw):
         raise Blocked("未确认雪城的普通背包")

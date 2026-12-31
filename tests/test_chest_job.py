@@ -9,6 +9,49 @@ from deskrawl.device import Blocked
 
 
 class ChestJobTests(TestCase):
+    def test_review_recovers_covered_bag_by_parking_only(self):
+        w=Mock()
+        f=w.farm
+        f.session={'stage':'warehouse_chests','chest_job':{'active':True,'step':'review'}}
+        f.last_count=59
+        with patch.object(job.town,'storage',return_value=False), \
+                patch.object(merchant,'shop',return_value=False), \
+                patch.object(job.vis,'near',return_value=False), \
+                patch.object(job.vis,'role',return_value=False), \
+                patch.object(job.combat_recovery,'clear_town',return_value=False), \
+                patch.object(merchant,'shifted_bag',side_effect=lambda im: im is clean), \
+                patch.object(merchant,'park') as park,patch.object(merchant,'translated'), \
+                patch.object(merchant,'grid',return_value=Mock(count=59)):
+            clean=object()
+            park.return_value=clean
+            self.assertEqual(job._bag(w),(True,clean))
+            park.return_value=object()
+            with self.assertRaises(Blocked):
+                job._bag(w)
+        w.dev.key.assert_not_called()
+        w.dev.click.assert_not_called()
+
+    def test_comparison_hiding_footer_never_grants_equipment_eligibility(self):
+        f=Mock(last_count=59)
+        f.session={'stage':'warehouse_chests','chest_job':{'active':True,'step':'review'}}
+        shown=object()
+        with patch.object(merchant,'translated',return_value=shown), \
+                patch.object(merchant,'shop',return_value=False), \
+                patch.object(merchant.vis,'near',return_value=False), \
+                patch.object(merchant,'park',return_value=shown), \
+                patch.object(merchant,'shifted_bag',return_value=True), \
+                patch.object(merchant,'origin',return_value=True), \
+                patch.object(merchant,'grid',return_value=Mock(count=59,occupied=[22])), \
+                patch.object(merchant,'pause'),patch.object(merchant,'_verified_card') as inspect:
+            card=merchant.read_slot(f,22,shown,shifted=True)
+            self.assertEqual(card.decision,'保留')
+            self.assertFalse(merchant.saleable_drop(card,'装备'))
+            inspect.assert_not_called()
+            f.dev.click.assert_not_called()
+            f.dev.key.assert_not_called()
+            with patch.object(merchant,'origin',side_effect=[True,False]),self.assertRaises(Blocked):
+                merchant.read_slot(f,22,shown,shifted=True)
+
     def test_half_space_and_full_yield(self):
         self.assertFalse(job.fits(1, [], dict(inside=1)))
         for free in range(2,61):
