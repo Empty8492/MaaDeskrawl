@@ -84,6 +84,30 @@ class JobsTest(TestCase):
                                             timers=[870] if "14:" in status else []),buttons or {})
 
     @patch("deskrawl.throne_panels.pet_icon",return_value=(620,39))
+    @patch("deskrawl.throne_jobs.USER")
+    def test_pet_hover_never_targets_a_popup(self, user, _icon):
+        self.dev.root.origin = (572,635)
+        user.GetForegroundWindow.return_value = 42
+        popup = SimpleNamespace(pid=112, origin=(920,688), size=(414,240))
+        def check(h, xy, verify):
+            self.assertEqual((h,xy), (42,(620,39)))
+            self.assertTrue(verify(None))
+            self.dev.refresh.return_value = {51:popup}
+            self.assertTrue(verify(None))
+            user.GetForegroundWindow.return_value = 51
+            self.assertFalse(verify(None))
+            user.GetForegroundWindow.return_value = 42
+            popup.origin = (920,654)
+            self.assertFalse(verify(None))
+            popup.origin, popup.pid = (920,688), 111
+            self.assertFalse(verify(None))
+            raise Blocked("test end")
+        self.dev.click.side_effect = check
+        with self.assertRaisesRegex(Blocked, "test end"):
+            self.job.eggs()
+        self.assertIsNone(self.w.ledger.pending_action())
+
+    @patch("deskrawl.throne_panels.pet_icon",return_value=(620,39))
     def test_single_hatch_register_refill(self, _icon):
         self.job.created=[(9,"pets")]
         start=self.nest("可破壳",1,{"hatch0":(138,411)})

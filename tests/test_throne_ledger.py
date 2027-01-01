@@ -132,6 +132,22 @@ class ThroneLedgerTests(unittest.TestCase):
         book = snapshot(self.folder)
         self.assertEqual((book["losses"], book["baseline_losses"], len(book["runs"])), (1, 1, 4))
 
+    def test_old_log_view_is_not_redated_when_its_clocks_recur_the_next_day(self):
+        older = result("通关", "23:50", 170.61, "简单 8-9")
+        newer = result("战败", "23:56", 113.70)
+        view = [newer, older]
+        self.ledger.observe_logs(view, at("23:57:00"))
+        original = snapshot(self.folder)["runs"]
+        self.ledger.observe_logs(view, at("00:01:00", day=2))
+        self.assertEqual(self.ledger.observe_logs(view, at("23:53:00", day=2)), [])
+        self.assertEqual(snapshot(self.folder)["runs"], original)
+
+        current = result("通关", "23:58", 184.06)
+        rows = self.ledger.observe_logs([current, *view], at("23:58:10", day=2))
+        self.assertEqual([row["seconds"] for row in rows], [184.06])
+        book = snapshot(self.folder)
+        self.assertEqual((book["wins"], book["baseline_wins"], book["baseline_losses"]), (1, 1, 1))
+
     def test_no_overlap_retains_gap_rows_as_baseline_then_resumes_live_accounting(self):
         old = result("通关", "21:30", 170.61, "简单 8-9")
         self.ledger.observe_logs([old], at("21:30:44"))

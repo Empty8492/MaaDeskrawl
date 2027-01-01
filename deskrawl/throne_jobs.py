@@ -60,7 +60,7 @@ class Jobs:
         save(folder/(label+"-latest.png"),frame)
 
     def _read(self, h, kind, *, until=None, test=None, stable=()):
-        end = until or time.monotonic()+4
+        end = until or time.monotonic()+10
         prior = None
         frame = None
         while True:
@@ -101,7 +101,7 @@ class Jobs:
 
     def _new(self, kind):
         old = {h for h,_ in self.created}
-        until = time.monotonic()+4
+        until = time.monotonic()+9
         candidate = None
         since = 0
         while time.monotonic() < until:
@@ -109,7 +109,7 @@ class Jobs:
             fresh = set(known)-old
             if not old.issubset(known) or len(fresh)>1:
                 raise Blocked("王座面板来源不唯一，保留现场")
-            foreground = self.dev.transition({self.dev.hwnd, *fresh})
+            foreground = self.dev.transition({self.dev.hwnd, *fresh}, opening=True)
             if old.issubset(known) and len(fresh)==1:
                 h, = fresh
                 if foreground != h:
@@ -164,7 +164,7 @@ class Jobs:
         p = self._read(h,kind)
         self._click(p,"close")
         prior = self.created[-2][0] if len(self.created)>1 else self.root
-        until = time.monotonic()+2
+        until = time.monotonic()+5
         expected = {key for key,_ in self.created[:-1]}
         while time.monotonic()<until:
             current = set(self.dev.refresh())
@@ -236,7 +236,22 @@ class Jobs:
         point = pet_icon(frame)
         if not point or self.dev.refresh():
             raise Blocked("未确认育蛋入口")
-        self.dev.click(self.root,point,lambda a:pet_icon(a)==point and not self.dev.refresh())
+        def entry_visible(image):
+            if pet_icon(image) != point:
+                return False
+            panels = self.dev.refresh()
+            if not panels:
+                return True
+            # Hovering the pet icon creates a separate, non-activating
+            # Engine tooltip immediately below it. It never receives input.
+            if len(panels) != 1 or USER.GetForegroundWindow() != self.root:
+                return False
+            popup, = panels.values()
+            x, y = (i + n for i,n in zip(self.dev.root.origin, point))
+            left, top = popup.origin
+            return (popup.pid == self.dev.pid and popup.size == (414,240)
+                    and left < x < left+414 and 10 <= top-y <= 20)
+        self.dev.click(self.root,point,entry_visible)
         h = self._new("pets")
         p = self._read(h,"pets")
         if p.page!="nursery" and "nursery" in p.buttons:

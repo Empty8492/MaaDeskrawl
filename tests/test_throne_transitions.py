@@ -57,6 +57,21 @@ class TransitionTest(TestCase):
             self.dev._sent((15, 20))
         self.assertTrue(self.guard.interrupted)
 
+    @patch("deskrawl.throne_device._title", return_value="AFK Throne")
+    @patch("deskrawl.throne_device.window_class", return_value="Engine")
+    @patch("deskrawl.throne_device.system_dialog_open", return_value=False)
+    @patch("deskrawl.throne_device.process_id", return_value=40)
+    @patch("deskrawl.throne_device.USER")
+    def test_new_panel_between_enumeration_and_focus_is_not_adopted(self, user, pid, dialog, cls, title):
+        user.GetForegroundWindow.return_value = 30
+        self.assertIsNone(self.dev.transition({24}, opening=True))
+        self.assertEqual(self.dev.hwnd, 24)
+        self.assertFalse(self.guard.interrupted)
+        pid.return_value = 90
+        with self.assertRaises(Blocked):
+            self.dev.transition({24}, opening=True)
+        self.assertTrue(self.guard.interrupted)
+
     @patch("deskrawl.throne_jobs.time.sleep")
     @patch("deskrawl.throne_jobs.time.monotonic")
     def test_candidate_must_remain_continuous(self, clock, sleep):

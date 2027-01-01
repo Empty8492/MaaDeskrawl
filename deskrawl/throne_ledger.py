@@ -232,17 +232,17 @@ def _merge(old, new):
     return {**new, **old}
 
 
-def _overlap(rows, previous):
+def _overlap(rows, previous, match=_matches):
     """Return the longest shared ordered block and its offsets in both windows."""
     best = None
     score = (0, 0, 0)
     for incoming, first in enumerate(rows):
         for prior, second in enumerate(previous):
-            if not _matches(first, second):
+            if not match(first, second):
                 continue
             size = 1
             while incoming + size < len(rows) and prior + size < len(previous):
-                if not _matches(rows[incoming + size], previous[prior + size]):
+                if not match(rows[incoming + size], previous[prior + size]):
                     break
                 size += 1
             candidate = (size, -prior, -incoming)
@@ -250,6 +250,31 @@ def _overlap(rows, previous):
                 score = candidate
                 best = (incoming, prior, size)
     return best
+
+
+def _same_log_clock(row, previous):
+    return row["time"] == previous["time"] and _matches({**row, "minute": previous["minute"]}, previous)
+
+
+def _restore_log_dates(rows, previous):
+    """Preserve an ordered old window when the same display clocks recur on another day."""
+    overlap = _overlap(rows, previous, _same_log_clock)
+    if overlap is None:
+        return rows
+    incoming, prior, size = overlap
+    if prior or (size == 1 and len(rows) > 1):
+        return rows
+    visible = rows[incoming:incoming + size]
+    if incoming and len({(row["time"], _identity(row)) for row in visible}) < 2:
+        return rows
+
+    anchors = list(zip(visible, previous[:size]))
+    shifts = {(_date_time(row["minute"]).date() - _date_time(old["minute"]).date()).days
+              for row, old in anchors}
+    if len(shifts) != 1 or min(shifts) <= 0:
+        return rows
+    # Unmatched older lines lack a confirmed date after correcting the anchor block.
+    return rows[:incoming] + [{**row, "minute": old["minute"]} for row, old in anchors]
 
 
 def _matches_result(observation, row):
@@ -623,7 +648,14 @@ class Ledger:
                 return []
             rebuild = (self._log_needs_baseline or checkpoint.get("session") != self.session
                        or last is None or now.date() != last.date())
-            overlap = None if rebuild else _overlap(rows, previous)
+            overlap = _overlap(rows, previous)
+            if overlap is None and previous:
+                restored = _restore_log_dates(rows, previous)
+                if restored is not rows:
+                    rows = restored
+                    overlap = _overlap(rows, previous)
+            if rebuild:
+                overlap = None
             entered = []
             if overlap is None:
                 if not rebuild and previous and _date_time(rows[0]["minute"]) < _date_time(previous[0]["minute"]):

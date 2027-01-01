@@ -173,16 +173,23 @@ class ThroneDevice:
         self._permission()
         return view
 
-    def transition(self, allowed):
+    def transition(self, allowed, *, opening=False):
         """No input while Engine is switching windows. Keep all lease checks except its old HWND."""
         guard = self.guard
         if not self.control or guard is None or guard.owner is not self:
             raise Blocked("王座窗口切换未取得调度权限")
         h = USER.GetForegroundWindow()
-        if (not guard.quiet() or not guard.permitted(self) or system_dialog_open()
-                or (h and (h not in allowed or process_id(h) != self.pid))):
+        if not guard.quiet() or not guard.permitted(self) or system_dialog_open():
             guard.interrupted = True
             raise Blocked("窗口切换时检测到接管或配置变化，已停止操作")
+        if h and (process_id(h) != self.pid or h not in allowed):
+            # Enumeration and GetForegroundWindow aren't atomic. A window
+            # created between the two must pass a *new* enumeration first.
+            if (opening and h not in allowed and process_id(h) == self.pid
+                    and window_class(h) == "Engine" and _title(h) == PANEL):
+                return None
+            guard.interrupted = True
+            raise Blocked("王座前台已切换至其他窗口，已停止操作")
         return h
 
     def _sent(self, xy):
