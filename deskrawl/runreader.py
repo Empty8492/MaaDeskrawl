@@ -141,7 +141,12 @@ class RunReader:
         else:
             # Use the same antialiasing checks as pickup logs in both
             # directions. Unchanged or backwards views never add a clear.
-            from .chest_log import _overlap as overlap
+            from .chest_log import _overlap as same_rows, _scroll_overlap
+            def overlap(first, second):
+                shared = same_rows(first, second)
+                if shared < 2 and len(first) == len(second) == 7:
+                    return _scroll_overlap(first, second) or shared
+                return shared
         forward = overlap(previous, current)
         if forward == len(current):
             return []

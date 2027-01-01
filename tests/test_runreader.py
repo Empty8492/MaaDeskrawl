@@ -43,6 +43,21 @@ class RunReaderTests(unittest.TestCase):
         ocr.assert_called_once()
         self.assertIsNone(_duration("灰炬之冠：3通关，用时0:55.38"))
 
+    def test_several_rows_can_scroll_together_before_a_clear(self):
+        ocr=Mock(return_value=[("出售物品",.99), ("出售物品",.99), (COMPLETION,.99)])
+        reader=RunReader(Mock(_ocr=ocr))
+        old=log_frame([1,2,3,4,5,6,7])
+        new=log_frame([4,5,6,7,8,9,10])
+        for i in range(4):
+            y=478+24*i
+            row=new[y:y+18,155:452]
+            row[:]=cv2.addWeighted(row,.82,np.roll(row,-1,axis=0),.18,0)
+        self.assertEqual(reader.update(old),[])
+        self.assertEqual([r["duration"] for r in reader.update(new)],[55.14])
+        self.assertEqual(reader.update(old),[])
+        self.assertEqual(reader.update(new),[])
+        ocr.assert_called_once()
+
     def test_time_requires_the_complete_target_entry(self):
         self.assertEqual(_duration(COMPLETION), 55.14)
         self.assertEqual(_duration("灰烟之冠：４ 通关，用时 ２：０１．０３"), 121.03)
