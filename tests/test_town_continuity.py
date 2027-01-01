@@ -69,6 +69,32 @@ class ContinueCombat(TestCase):
         self.f=self.w.farm
         self.frame=np.zeros((1068,1920,3),np.uint8)
 
+    def test_gray_pickup_closes_residual_bag_only_before_fresh_battle_check(self):
+        self.w.target=self.w.configured='gray4'
+        self.w._open("gray4")
+        f=self.w.farm
+        panel,field=self.frame,self.frame.copy()
+        with patch.object(rw,"pause"), patch.object(f,"frame") as frames, \
+             patch.object(right_bag,"present",side_effect=lambda im: im is panel), \
+             patch.object(right_bag,"visible",side_effect=lambda im: im is panel), \
+             patch.object(f,"battlefield",side_effect=lambda im: im is field), \
+             patch.object(f,"step") as step, patch.object(right_bag,"process") as collect:
+            frames.side_effect=[panel,field]
+            self.assertFalse(self.w.act(pickup=True))
+            self.dev.key.assert_not_called()
+            frames.side_effect=[panel,panel,panel]
+            self.assertFalse(self.w.act(pickup=True))
+            self.dev.key.assert_called_once_with("I")
+            step.assert_not_called()
+            collect.assert_not_called()
+            self.dev.key.reset_mock()
+            frames.side_effect=[panel,panel,field,panel]
+            self.w.act(pickup=True)
+            self.dev.key.assert_called_once_with("I")
+            step.assert_called_once()
+            collect.assert_called_once()
+            self.assertTrue(collect.call_args.args[-1])
+
     def test_ground_warning_never_drops_items_or_repeats_pickup(self):
         t=self.f.stash
         s=self.f.session

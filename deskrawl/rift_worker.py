@@ -1739,7 +1739,18 @@ class DeskWorker:
                         self.emit("战斗日志","已恢复灰 4 通关记录",mode=f.mode)
             return False
         from . import right_bag, merchant
-        if (right_bag.present(frame) and s.get("restore_panels") is not None
+        if f.mode==self.target=="gray4" and pickup and right_bag.present(frame):
+            # An interrupted check can leave the right bag over the lava.
+            # Close only this verified panel before obtaining a fresh witness.
+            if (any(s.get(k) for k in ("chest_check","field_burst","navigation_intent"))
+                    or not right_bag.visible(frame) or not right_bag.visible(f.frame())):
+                return False
+            self.dev.key("I")
+            pause(.55)
+            frame=f.frame()
+            if right_bag.present(frame) or vis.overlay(frame) or not f.battlefield(frame):
+                return False
+        elif (right_bag.present(frame) and s.get("restore_panels") is not None
                 and not merchant.shop(frame) and not roof(frame)
                 and vis.combat_log(frame) and vis.repeat(frame)):
             self.dev.key("I")
