@@ -179,6 +179,21 @@ def _records_quality(row: np.ndarray) -> str:
     return "待核"
 
 
+def _covered_gain(event: dict | None, row: np.ndarray) -> bool:
+    if (not event or event["kind"] != "获得" or event["channel"] != "系统"
+            or event["quality"] != "待核" or row.shape[0] != 21):
+        return False
+    # The item's name starts after the clock, channel and 获得了. A dense
+    # sprite across the full row height is wider than a native glyph.
+    name = row[:, 165:169 + 18 * len(event["loot"]), :3]
+    ink = (name.max(axis=2) >= 120) & (np.ptp(name, axis=2) >= 50)
+    if not ink[0].any() or not ink[-1].any():
+        return False
+    _, _, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8))
+    return any(height == row.shape[0] and width >= 24 and area * 2 >= width * height
+               for _, _, width, height, area in stats[1:])
+
+
 def _trim_records_line(row: np.ndarray) -> np.ndarray | None:
     gray = cv2.cvtColor(row, cv2.COLOR_BGR2GRAY)
     cols = np.flatnonzero((gray >= 31).sum(axis=0) >= 2)
@@ -531,6 +546,8 @@ class TBHLog:
                 row = rows[0]
                 text, score = self._read_record_text(rows)[0]
                 event = _read_records_event(text, score, row, require_channel=True)
+                if _covered_gain(event, row):
+                    return [], None, True
                 if event is not None:
                     return [self._check_obscured_gain(event,row)], True, True
                 # A single unverified clock can be a covered old line.
@@ -548,6 +565,9 @@ class TBHLog:
         for row, (text, score) in zip(rows, self._read_record_text(rows)):
             event = _read_records_event(text, score, row)
             if bounds is None:
+                # Keep the prior checkpoint while the acquisition is covered.
+                if _covered_gain(event, row):
+                    return [], None, True
                 event = self._check_obscured_gain(event,row)
             if event is None:
                 event = _clipped_records_clear(text, score, row,

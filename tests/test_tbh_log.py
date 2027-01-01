@@ -39,6 +39,40 @@ class TransparentEdgeTests(unittest.TestCase):
         initial,_=advance(None,*base,blurred)
         self.assertFalse(advance(initial,*base,bow)[1])
 
+    def test_dense_icon_defers_gain_until_an_uncovered_view(self):
+        log = TBHLog()
+        frame = np.zeros((1, 1, 3), np.uint8)
+        clean = np.zeros((21, 265, 3), np.uint8)
+        clean[3:17, 171:247:2] = (255, 159, 81)
+        covered = clean.copy()
+        covered[:, 173:225] = (30, 145, 210)
+        base = [('[08:12][系统]获得了银锭', .99), ('[08:14][系统]获得了紫水晶', .99)]
+        weak = ('[08:15][系统]获得了初的圣物', .96)
+        confirmed = ('[08:15][系统]获得了被污染的圣物', .99)
+        with patch('deskrawl.tbh_log._transparent_records') as snapshot, \
+                patch.object(log, '_read_record_text') as ocr:
+            def view(readings, rows):
+                snapshot.return_value = rows, None
+                ocr.return_value = readings
+                return log.harvest_view(frame)
+
+            before = view(base, [clean, clean])
+            keys, gains = log.harvest_window(before, None)
+            self.assertEqual(gains, [])
+            self.assertEqual(log.fresh(frame, 1, before), [])
+            for readings, rows in ((base + [weak], [clean, clean, covered]), ([weak], [covered])):
+                obscured = view(readings, rows)
+                self.assertEqual(obscured, ([], None, True))
+                self.assertEqual(log.harvest_window(obscured, keys, rebase=True), (None, []))
+                self.assertEqual(log.fresh(frame, 2, obscured), [])
+
+            clear = view(base + [confirmed], [clean] * 3)
+            keys, gains = log.harvest_window(clear, keys)
+            self.assertEqual([event['loot'] for event in gains], ['被污染的圣物'])
+            self.assertEqual(log.fresh(frame, 3, clear), gains)
+            self.assertEqual(log.harvest_window(clear, keys), (keys, []))
+            self.assertEqual(log.fresh(frame, 4, clear), [])
+
     def test_colour_retry_repairs_one_covered_name_without_merging_repeats(self):
         log=TBHLog()
         row=np.zeros((21,238,3),np.uint8)
