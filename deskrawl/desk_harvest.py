@@ -95,10 +95,17 @@ def _gold_glow_only(before,after):
     if shift[:,:,2].sum()<0:
         shift=-shift
     blue,green,red=cv2.split(shift)
+    def edge_only(a,b):
+        # A blue equipment border can cross the neutral threshold along
+        # both bottom scanlines. No bright stroke may extend above it.
+        return (a.shape==(16,19,3) and a.min(2).max()<145 and b.min(2).max()<=130
+                and a[:-2].min(2).max()<=130 and np.all((a[-2:].min(2)>130).sum(1)>=17))
     # Require a broad tint with opposite colour shifts across the entire
     # corner. Even a partial white stroke breaks this condition.
     return (blue.max()<=0 and blue.min()<=-2 and green.min()>=0 and red.min()>=0
-            and np.all(np.abs(red-green)<=2+np.maximum(red,green)//10)
+            and (np.all(np.abs(red-green)<=2+np.maximum(red,green)//10)
+                 or (np.abs(red-green).max()<=6 and
+                     (edge_only(before,after) or edge_only(after,before))))
             and np.count_nonzero(red>=8)>=40)
 
 
@@ -255,7 +262,7 @@ def reconcile_log(before,after,reader,logs,*,raw_before,observed,evidence,audit=
         return []
     confirmed={}
     if (not messages and len(delta)==5 and report.get("baseline") and
-            report.get("gaps")==len(logs)-1 and all(n in (1,None) for _,n in delta.values())):
+            report.get("gaps")==len(logs)-1):
         tail=pickup_tail(logs,reader)
         if tail:
             icons=reconcile(before,after,reader,raw_before=raw_before,observed=observed,evidence=evidence)
@@ -265,6 +272,7 @@ def reconcile_log(before,after,reader,logs,*,raw_before,observed,evidence,audit=
             # the quantities, even if the stack badge alone was unreadable.
             if ({i["slot"]-1 for i in icons}==set(delta)
                     and all(i.get("recognition")=="获得提示及格位图标" for i in icons)
+                    and all(i["count"]==(delta[i["slot"]-1][1] or 1) for i in icons)
                     and identities(icons)==identities(tail)):
                 messages=tail
                 confirmed={i["slot"]-1:i for i in icons}

@@ -242,7 +242,7 @@ def pickup_tail(frames,reader):
         return []
     items=[]
     _read_appended(new[2:],reader,items,dict(unread_rows=0),1,check_icons=True)
-    return items if len(items)==5 and all(i["count"]==1 for i in items) else []
+    return items if len(items)==5 else []
 
 
 def read_batch(frames,reader,report=None):

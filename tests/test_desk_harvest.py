@@ -57,6 +57,19 @@ class DeskHarvest(TestCase):
             with patch.object(h,'quantity',side_effect=[1,3]):
                 self.assertEqual(h.changes(original,lit,self.reader),{0:(True,2)})
 
+    def test_boot_border_cannot_stand_in_for_a_stack_digit(self):
+        blue=np.full((16,19,3),(110,74,61),np.uint8)
+        blue[-2:]=(158,115,98)
+        gold=blue.copy()
+        gold[:]=(109,87,69)
+        gold[-2:]=(147,146,133)
+        self.assertTrue(h._gold_glow_only(blue,gold))
+        self.assertTrue(h._gold_glow_only(gold,blue))
+        for value in (132,248):
+            marked=gold.copy()
+            marked[6:11,11:14]=value
+            self.assertFalse(h._gold_glow_only(blue,marked))
+
     def test_new_gear_mixed_with_stacked_gems(self):
         rows=h.replay_pickup(*pair("5a5e"),self.reader)
         self.assertEqual([(r["slot"],r["name"],r["count"]) for r in rows],[

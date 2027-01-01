@@ -226,7 +226,7 @@ class ReplayLogTests(TestCase):
             duplicate=(new[1],)*2+new[2:]
             self.assertFalse(log.pickup_tail([repeated,duplicate,duplicate],reader))
             reader._ocr.return_value=[("获得[神话宝箱]x2",.99)]*5
-            self.assertFalse(log.pickup_tail([old,new,new],reader))
+            self.assertEqual([i["count"] for i in log.pickup_tail([old,new,new],reader)],[2]*5)
 
     def test_borderline_prefix_only_for_icon_corroboration(self):
         row=log._rows(self._native_crop([1]))[0]

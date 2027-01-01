@@ -56,6 +56,14 @@ class DailyLogReceipts(TestCase):
         self.assertTrue(audit["complete"])
         self.assertEqual(audit["named_units"],5)
         self.assertIsNone(audit["observed_slots"]["1"]["count"])
+        icons[0]["count"]=tail[0]["count"]=2
+        self.assertFalse(combine(icons)[1]["complete"])
+        delta[0]=(True,2)
+        stacked,verified=combine(icons)
+        self.assertTrue(verified["complete"])
+        self.assertEqual(sum(r["count"] for r in stacked),6)
+        delta[0]=(True,None)
+        icons[0]["count"]=tail[0]["count"]=1
         for bad in (icons[1:], [dict(icons[0],slot=2)]+icons[1:],
                     [dict(icons[0],name="旧宝箱")]+icons[1:], [dict(icons[0],count=2)]+icons[1:]):
             rows,report=combine(bad)
