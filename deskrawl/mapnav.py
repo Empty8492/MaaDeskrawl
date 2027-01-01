@@ -52,14 +52,14 @@ _VOLCANO_PINS = (
 
 
 @lru_cache(maxsize=None)
-def _template(name: str) -> np.ndarray | None:
+def _template(name: str, *, color: bool = False) -> np.ndarray | None:
     try:
         data = np.frombuffer((_ASSETS / f"{name}.png").read_bytes(), np.uint8)
     except OSError:
         return None
     if not data.size:
         return None
-    return cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
+    return cv2.imdecode(data, cv2.IMREAD_COLOR if color else cv2.IMREAD_GRAYSCALE)
 
 
 def _shift(point: Point, offset: Point) -> Point:
@@ -183,19 +183,33 @@ def _caption_pixels(crop: np.ndarray, white: bool) -> np.ndarray:
     return (red >= 155) & (green >= 85) & (blue < 0.6 * green)
 
 
-def _extra_title_text(frame: np.ndarray, title: Point, digit: Point, white: bool) -> bool:
+def _extra_title_text(
+    frame: np.ndarray, title: Point, digit: Point, white: bool, *, banner: Point | None = None
+) -> bool:
     x, y = title
     # The caption may contain a separator and spacing between the name and the
     # stage number. A second digit or prefix outside the caption is disqualifying.
-    left = frame[y:y + 23, max(0, x - 46):x]
+    left_x = max(0, x - 46)
+    left = frame[y:y + 23, left_x:x]
     digit_width = 14 if white else 13
     right = frame[y:y + 23, digit[0] + digit_width:digit[0] + digit_width + 41]
-    for crop in (left, right):
-        if crop.shape[1] < 32:
-            return True
-        if np.count_nonzero(_caption_pixels(crop, white)) > 4:
-            return True
-    return False
+    if min(left.shape[1], right.shape[1]) < 32:
+        return True
+    prefix = _caption_pixels(left, white)
+    if banner is not None:
+        ref = _template("world_map", color=True)
+        if ref is not None:
+            bx, by = banner
+            h, w = ref.shape[:2]
+            x0, y0 = max(left_x, bx), max(y, by)
+            x1, y1 = min(x, bx + w), min(y + 23, by + h)
+            if x0 < x1 and y0 < y1:
+                # Subtract only the registered banner glyphs in the prefix
+                # area, allowing one pixel of antialiasing at their edges.
+                glyphs = cv2.dilate(_caption_pixels(ref, False).astype(np.uint8),
+                                    np.ones((3, 3), dtype=np.uint8)).astype(bool)
+                prefix[y0-y:y1-y, x0-left_x:x1-left_x] &= ~glyphs[y0-by:y1-by, x0-bx:x1-bx]
+    return bool(np.count_nonzero(prefix) > 4 or np.count_nonzero(_caption_pixels(right, white)) > 4)
 
 
 def _registered(gray, ref, point, minimum, *, smooth=False):
@@ -223,8 +237,7 @@ def _compact_banner(gray: np.ndarray, region: Rect) -> Point | None:
     if not enemy:
         return None
     x,y = _shift(enemy,(-3,-52))
-    if not (left+452 <= x <= left+488 and y == top+16
-            and _near(gray,"world_map",.90,(left+371,top-12),(2,2))):
+    if not (left+452 <= x <= left+601 and y == top+16):
         return None
     # The exposed right edge still shows both horizontal trim lines.
     trim = gray[y-9:y+2,x+134:x+160]
@@ -250,8 +263,6 @@ def _under_banner(gray: np.ndarray, region: Rect) -> Point | None:
         return None
     if not _near(gray, "card_corner", .93, (x + 101, y - 9), (2, 2)):
         return None
-    if not _near(gray, "world_map", .90, (left + 371, top - 12), (2, 2)):
-        return None
     # Compare every row below the banner independently for the name and 4.
     for name, dx, dy in (("gray_crown_name", 0, 0), ("stage_four", 82, 2)):
         t = _template(name)
@@ -271,6 +282,7 @@ def _gray4_title(frame: np.ndarray, gray: np.ndarray, region: Rect, *, hover: bo
     )
     title = _find(gray, name, 0.91, region)
     digit = _near(gray, number, 0.94, _shift(title, digit_offset), (9, 2)) if title else None
+    banner = None
     if title and not hover and not digit:
         point = _shift(title, digit_offset)
         if (_registered(gray,_template(name),title,.96)
@@ -279,9 +291,12 @@ def _gray4_title(frame: np.ndarray, gray: np.ndarray, region: Rect, *, hover: bo
                 and _registered(gray,_template("special_drops"),_shift(title,(12,253)),.95)):
             digit = point
     if not hover and digit is None:
-        title = _under_banner(gray, region) or _compact_banner(gray, region)
-        digit = _shift(title, digit_offset) if title else None
-    if title is None or digit is None or _extra_title_text(frame, title, digit, hover):
+        left, top, _, _ = region
+        banner = _near(gray, "world_map", .90, (left + 371, top - 12), (2, 2))
+        if banner is not None:
+            title = _under_banner(gray, region) or _compact_banner(gray, region)
+            digit = _shift(title, digit_offset) if title else None
+    if title is None or digit is None or _extra_title_text(frame, title, digit, hover, banner=banner):
         return None
     start_x = title[0] + name_width
     if digit[0] > start_x:

@@ -388,13 +388,24 @@ def _burst_receipt(w,result):
 
 
 def _bulk(w):
-    from . import bulk_sale
+    from . import bulk_sale, daily_chests
     f=w.farm
     j=f.session["chest_job"]
     s=f.session
     frame=f.frame()
     if merchant.shop(frame):
-        bulk_sale.run(f)
+        try:
+            bulk_sale.run(f)
+        except Blocked as exc:
+            if (str(exc)!=bulk_sale.UNVERIFIED_BASELINE or f.mode!='gray4'
+                    or not combat_recovery._unsubmitted_switch(w,str(exc))
+                    or not s.get('new_slots') or daily_chests.enabled()):
+                raise
+            # A refused first preflight is not a sale receipt. The only
+            # permitted fallback is a separate inspection of new chests.
+            move(w,'after_bulk','保留原有背包','未提交出售，只核对新捡的整箱',sealed_only=True)
+            w.emit('提醒','保护格未满足一键出售条件，跳过出售和分解，仅核验本趟宝箱',mode=f.mode)
+            return
         if s.get("pending_item") or bulk_sale.generation_id(s) not in s.get("bulk_checked",[]):
             raise Blocked("一键出售回执待核")
         # Only the surviving, positively traced items can proceed to a
@@ -422,6 +433,8 @@ def _after_bulk(w,frame):
         return
     if not combat_recovery.clear_town(frame):
         raise Blocked("等待商店交易结束")
+    if j.get('sealed_only'):
+        return move(w,'town','核对未开宝箱','仅逐件存入，保留其他物品')
     _review_prior_drops(f)
     move(w,"review" if j["drops"] else "town","核对剩余物品",allow_store_all=not bool(j["drops"]))
 
@@ -679,6 +692,43 @@ def _store(w,frame,info):
     move(w,"bank","开箱产物入库",f"还需核验 {len(s['stash_plan'])} 格")
 
 
+def _sealed_bank(w,frame,info):
+    """No bulk transfer, withdrawal or salvage after a refused sale."""
+    from . import daily_chests
+    from .stash_policy import SEALED_CHEST, stash_category
+    f=w.farm
+    s=f.session
+    j=s['chest_job']
+    if (not j.get('daily') or not j.get('active') or j.get('step')!='bank'
+            or f.mode!='gray4' or not s.get('returned') or j.get('allow_store_all')
+            or j.get('intent') or j.get('pending_boxes') or j.get('queue')
+            or any(s.get(k) for k in (*BUSY,'bag_rearranged','field_burst'))):
+        raise Blocked('未满足单独存放本趟宝箱的条件')
+    pages=s['stash_pages']
+    free=[int(p) for p,n in pages.items() if n<50]
+    keys=[k for k,v in j['drops'].items() if k not in j['reviewed']
+          and v and s.get('new_slots',{}).get(k)==v]
+    if not keys or not free or daily_chests.enabled():
+        if f.last_count==60:
+            s['bag_blocked']=True
+        return _leave_bank(w,frame,'结束整箱入库，其他物品保留')
+    if info['page'] not in free:
+        return f.stash.change_page(free[0])
+    key=keys[0]
+    slot=int(key)
+    if s.get('stash_plan'):
+        entry=stash.planned(s,slot,stash_category)
+        if (not entry or set(s['stash_plan'])!={key}
+                or stash_category(entry['name'],entry['quality']) not in
+                (SEALED_CHEST,'神话宝箱原样入库')):
+            raise Blocked('未确认原宝箱计划')
+        stash._one(f.stash,frame,info,slot,entry)
+    else:
+        stash.deposit_sealed(f.stash,frame,info,slot)
+    j['reviewed'].append(key)
+    move(w,'bank','本趟宝箱逐件入库',f'已核对 {len(j["reviewed"])} 格')
+
+
 def _enter_bank(w):
     f=w.farm
     s=f.session
@@ -693,6 +743,8 @@ def _enter_bank(w):
         frame,info=_stable(w)
         if prefix==1 and not protected_bag.first_potion(frame):
             raise Blocked("换页后首格锁定药品待核")
+    if j.get('sealed_only'):
+        return _sealed_bank(w,frame,info)
     if s.get("stash_plan"):
         return _store(w,frame,info)
     if j.pop("isolating",False):

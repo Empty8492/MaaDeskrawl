@@ -287,6 +287,54 @@ class ContinueCombat(TestCase):
         self.assertEqual(f.session["returns"],0)
         self.dev.key.assert_not_called()
 
+    def test_gray_full_waits_out_hud_flash_after_closing_log(self):
+        self.w._open("gray4")
+        f=self.w.farm
+        f.last_count=60
+        f.trusted=True
+        f.session.update(stage="full",new_slots={"31":"ok"})
+        clear=self.frame.copy()
+        with patch.object(rw,"pause"), patch.object(f,"frame",side_effect=[self.frame,clear]), \
+                patch.object(f,"battlefield",side_effect=lambda im: im is clear):
+            f.stash.gray_full_verified(self.frame)
+        self.assertEqual(f.session["stage"],"return")
+        self.dev.key.assert_not_called()
+        self.dev.click.assert_not_called()
+
+    def test_gray_full_never_advances_if_field_still_covered(self):
+        self.w._open("gray4")
+        f=self.w.farm
+        f.trusted=True
+        f.last_count=60
+        f.session.update(stage="full",new_slots={"31":"ok"})
+        with patch.object(rw,"pause"), patch.object(f,"frame",return_value=self.frame), \
+                patch.object(f,"battlefield",return_value=True), patch.object(rw.vis,"overlay",return_value=True):
+            with self.assertRaisesRegex(rw.Blocked,"等待灰 4 满包"):
+                f.stash.gray_full_verified(self.frame)
+        self.assertEqual(f.session["stage"],"full")
+        self.dev.key.assert_not_called()
+        self.dev.click.assert_not_called()
+
+    def test_repeated_full_check_map_recovery_is_not_a_receipt(self):
+        self.w.target=self.w.configured="gray4"
+        self.w._open("gray4")
+        f=self.w.farm
+        f.last_count=60
+        s=f.session
+        s.update(stage="full",used=60,new_slots={"17":"known"},protected_baseline=list(range(17)))
+        self.assertTrue(self.w.recover_interruption("等待灰 4 右侧背包和重复关卡"))
+        with patch.object(rw.vis,"lava",return_value=True):
+            rw.recovery.step(self.w,self.frame)
+        self.assertEqual(s["stage"],"arrival")
+        self.w.arrived("gray4")
+        self.assertEqual(s["stage"],"native")
+        self.assertEqual(s["protected_baseline"],list(range(17)))
+        self.assertEqual(s["new_slots"],{"17":"known"})
+        self.assertEqual(f.last_count,60)
+        self.assertTrue(f.passive)
+        self.dev.key.assert_not_called()
+        self.dev.click.assert_not_called()
+
     def test_four_demonstration_views_include_a_single_left_click_on_portal(self):
         from deskrawl import rift_vision as rv
         from deskrawl.device import Device

@@ -9,6 +9,39 @@ from deskrawl.device import Blocked
 
 
 class ChestJobTests(TestCase):
+    def test_full_gray_refused_preflight_only_returns_to_observation(self):
+        from deskrawl.bulk_sale import UNVERIFIED_BASELINE
+        w=Mock(target="gray4",state={})
+        f=w.farm
+        f.mode="gray4"
+        f.last_count=60
+        def reset(fields,updates):
+            j=dict(active=True,daily=True,step="bulk",town=True,batch=1,bulk_equipment=True)
+            j.update(updates)
+            f.session=dict(stage="warehouse_chests",returned=True,mode="gray4",used=60,
+                           protected_baseline=list(range(17)),new_slots={"17":"first"},chest_job=j)
+            f.session.update(fields)
+        for reason in [UNVERIFIED_BASELINE,"未确认杂货商人悬停名称"]:
+            for k in ("pickup_intent","pending_item","pending_deposit","navigation_intent","bulk_checked",
+                      "stash_plan","receipts","salvaged","bag_rearranged","gate_recheck","field_burst"):
+                reset({k:True},{})
+                self.assertFalse(job.combat_recovery.queue(w,reason),k)
+            for updates in (dict(intent={"kind":"store_all"}),dict(sold=1),dict(pending_boxes=[1]),
+                            dict(reviewed=["18"]),dict(step="review"),dict(batch=2),dict(daily=False)):
+                reset({},updates)
+                self.assertFalse(job.combat_recovery.queue(w,reason),updates)
+            reset({"used":59},{})
+            self.assertFalse(job.combat_recovery.queue(w,reason))
+            reset({},{})
+            self.assertFalse(job.combat_recovery.queue(w,"一键出售回执待核"))
+            self.assertTrue(job.combat_recovery.queue(w,reason))
+            self.assertFalse(f.session["chest_job"]["active"])
+            self.assertEqual(f.stash.advance.call_args.args,("recover_gray",))
+            self.assertEqual(f.session["protected_baseline"],list(range(17)))
+            self.assertEqual(f.session["new_slots"],{"17":"first"})
+        w.dev.key.assert_not_called()
+        w.dev.click.assert_not_called()
+
     def test_rejected_preflight_only_recovers_an_unsubmitted_gray_switch(self):
         from deskrawl.bulk_sale import UNVERIFIED_BASELINE
         w=Mock(target="gray4",state={})

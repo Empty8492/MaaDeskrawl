@@ -26,9 +26,12 @@ class MythicStorageTests(unittest.TestCase):
 
     def test_exact_mythic_type_is_storable_but_not_openable_or_sellable(self):
         self.assertTrue(policy.stash_category(*CHEST))
+        for sealed in (("普通宝箱", "普通宝箱"), ("银色宝箱", "优秀宝箱"), ("黄金宝箱", "稀有宝箱")):
+            self.assertEqual(policy.stash_category(*sealed),policy.SEALED_CHEST)
+            self.assertNotEqual(policy.stash_category(*sealed),policy.stash_category(*CHEST))
         for wrong in (("神话宝箱", "优秀宝箱"), ("神话牢箱", "稀有宝箱"),
-                      ("普通宝箱", "普通宝箱"), ("银色宝箱", "优秀宝箱"),
-                      ("黄金宝箱", "稀有宝箱")):
+                      ("普通宝箱", "稀有宝箱"), ("银色宝箱", "普通宝箱"),
+                      ("黄金宝箱", "优秀宝箱")):
             with self.subTest(wrong=wrong):
                 self.assertIsNone(policy.stash_category(*wrong))
         self.assertNotIn(CHEST[0], merchant.CHESTS)

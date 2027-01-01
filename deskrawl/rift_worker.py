@@ -141,7 +141,17 @@ class SessionTown(Town):
     def gray_full_verified(self, frame):
         f=self.app
         frame=f.owner._dismiss_inventory(frame)
-        if not f.battlefield(frame) or vis.overlay(frame) or vis.role(frame) or vis.combat_log(frame):
+        # The right bag has already been counted twice. A transition or HUD
+        # flash after closing C can hide the battlefield for a few frames.
+        # Only reobserve it here. Reopening I alone loses the repeat witness.
+        for attempt in range(7):
+            if (f.battlefield(frame) and not vis.overlay(frame)
+                    and not vis.role(frame) and not vis.combat_log(frame)):
+                break
+            if attempt<6:
+                pause(.22)
+                frame=f.frame()
+        else:
             return self.wait_state("等待灰 4 满包后的战斗界面")
         if not f.trusted:
             f.check_map()
@@ -1227,16 +1237,16 @@ class DeskWorker:
             frame=f.frame()
         if not recovery.clear_town(frame):
             raise Blocked("等待旅行受阻后的雪城")
-        self.state.update(phase="旅行前整理",detail="核实本趟未锁定的神话宝箱，原样存仓")
+        self.state.update(phase="旅行前整理",detail="核实本趟未锁定且可原样入库的宝箱")
         plan=reviewed_chests(f)
         fresh=f.frame()
         if not plan or not recovery.clear_town(fresh) or roof(fresh)!=roof(frame):
-            return self._hold("缺少本趟新增神话宝箱证据或城镇画面已变")
+            return self._hold("缺少本趟可入库宝箱证据或城镇画面已变")
         s.pop("stash_reviewed",None)
         s.pop("stash_pages",None)
         f.stash.advance("town",stash_plan=plan,repack_start=f.last_count,
                         repack_receipts=len(s.get("receipts",[])))
-        self.emit("恢复整理",f"复核本趟神话宝箱 {len(plan)} 格，原样入库后补收掉落物",mode=f.mode)
+        self.emit("恢复整理",f"复核本趟宝箱 {len(plan)} 格，原样入库后补收掉落物",mode=f.mode)
 
     def _ground(self, frame):
         """One town pickup only after the game explicitly blocked travel."""

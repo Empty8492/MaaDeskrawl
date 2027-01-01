@@ -18,6 +18,7 @@ _MATERIAL = {"材料", "制作材料", "合成材料", "锻造材料", "炼金�
 _NAMED_MATERIAL = {"开光石", "金条", "黄金条"}
 _GOLD_BAR = ("金条", "传奇商品")
 MYTHIC_CHEST = ("神话宝箱", "稀有宝箱")
+SEALED_CHEST = "未开宝箱原样入库"
 _NON_GEAR = _MATERIAL | {"宝石", "符文", "套装符文", "符文套装", "缰绳", "宝箱",
                          "消耗品", "道具", "其他"}
 _GEAR_GRADE = r"(?:普通|优秀|稀有|传奇|传说|神圣|远古(?:传奇|传说)|黑雾(?:传奇|传说|神圣)|神圣(?:传奇|传说)|黑雾)"
@@ -47,6 +48,13 @@ def stash_category(name: str, kind: str) -> str | None:
         return None
     if (name, kind) == MYTHIC_CHEST:
         return "神话宝箱原样入库"
+    if kind.endswith("宝箱"):
+        # Classification is stable across preference changes so an already
+        # submitted deposit can still be reconciled. Authorization is checked
+        # at planning time and again immediately before a new click.
+        from .chest_open import FREE_CHESTS
+        spec = FREE_CHESTS.get(name)
+        return SEALED_CHEST if spec and spec[0] == kind else None
     if (name, kind) == _GOLD_BAR:
         return "材料"
     gear = _GEAR_KIND.fullmatch(kind)
@@ -218,6 +226,70 @@ def _deposit_action(frame, l, b, action):
     return cv2.matchTemplate(smooth(crop), smooth(ref), cv2.TM_CCOEFF_NORMED)[0, 0] >= .97
 
 
+def _sealed_deposit_action(frame, left, bottom):
+    score, center = vis.locate(frame, "deposit-one", (left + 3, bottom - 58, left + 141, bottom - 22))
+    if (center is None or score < .85 or abs(center[0] - left - 55) > 2
+            or abs(center[1] - bottom + 39) > 2):
+        return False
+    reference = vis.template("deposit-one")
+    ref = cv2.GaussianBlur(reference, (3, 3), .85)
+    x, y = center
+    # Preserve the half-pixel bounds while sampling the glyph edges finely.
+    offsets = (0, -.5, .5, -.25, .25, -.125, .125, -.375, .375)
+    for dx in offsets:
+        for dy in offsets:
+            sample = cv2.getRectSubPix(frame, reference.shape[1::-1], (x + dx, y + dy))
+            smooth = cv2.GaussianBlur(sample, (3, 3), .85)
+            # Match the full command and its text on the same registration.
+            # The antialiased 入 can be misread by OCR as 人 or 大.
+            if (cv2.matchTemplate(smooth, ref, cv2.TM_CCOEFF_NORMED)[0, 0] >= .98
+                    and cv2.matchTemplate(smooth[:, 19:], ref[:, 19:], cv2.TM_CCOEFF_NORMED)[0, 0] >= .98):
+                return True
+    return False
+
+
+def sealed_chest_card(frame, x, y, reader, *, bank):
+    """Read a known non-mythic chest relative to its hovered slot, including in a crop."""
+    from .chest_open import FREE_CHESTS
+    from .chest_withdraw import _chest_footers
+
+    if not (300 <= y < frame.shape[0] and 184 <= x <= frame.shape[1] - 184):
+        return None
+    footers = list(_chest_footers(frame, x, y))
+    # Merchant evidence crops can be narrower than the generic rail scan.
+    if 206 <= x <= frame.shape[1] - 206:
+        footers.extend(_footers(frame, x, y))
+
+    matches = set()
+    for left, right, bottom in dict.fromkeys(footers):
+        lock, = _ocr(reader, [frame[bottom - 27:bottom - 3, left + 29:left + 153]], (.94,))
+        if lock != "标记为锁定":
+            continue
+        if bank:
+            if not _sealed_deposit_action(frame, left, bottom):
+                continue
+            action = "存入仓库"
+        else:
+            action, = _ocr(reader, [frame[bottom - 52:bottom - 26, left + 28:left + 109]], (.94,))
+            if action != "使用":
+                continue
+        for top in _header_rows(frame, left, right, bottom):
+            if not 175 <= bottom - top <= 530:
+                continue
+            name, second, kind = _ocr(reader, [
+                frame[top + 5:top + 42, left + 45:right - 40],
+                frame[top + 9:top + 44, left + 65:right - 53],
+                frame[top + 53:top + 81, left + 82:right - 5],
+            ], (.92, .89, .91))
+            known = FREE_CHESTS.get(name)
+            if name == second and known and kind == known[0] and (name, kind) != MYTHIC_CHEST:
+                matches.add((name, kind, action))
+    if len(matches) != 1:
+        return None
+    name, kind, action = matches.pop()
+    return Card(name, kind, "保留", stash_category(name, kind) or "未列入日常入库白名单", action)
+
+
 def read_stash_card(frame, slot: int, reader) -> Card | None:
     """Read the exact hovered left-side bag slot, including its unlocked action."""
     if (frame.ndim != 3 or frame.shape[:2] != vis.SHAPE or frame.shape[2] != 3
@@ -255,8 +327,12 @@ def read_stash_card(frame, slot: int, reader) -> Card | None:
                 continue
             action = lock
         valid.add((*header, action))
+    if not valid:
+        return sealed_chest_card(frame, x, y, reader, bank=in_stash)
     if len(valid) != 1:
         return None
     name, kind, action = next(iter(valid))
+    if kind.endswith("宝箱") and (name, kind) != MYTHIC_CHEST:
+        return sealed_chest_card(frame, x, y, reader, bank=in_stash)
     category = stash_category(name, kind)
     return Card(name, kind, "保留", category or "未列入日常入库白名单", action)

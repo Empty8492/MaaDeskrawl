@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 
 import cv2
 import numpy as np
@@ -266,13 +267,56 @@ def _skip(town, slot, entry, reason):
     town.app.db.note(f"留在背包 · 第 {slot+1} 格 · {entry.get('name','名称待核')} · {reason}")
 
 
+def deposit_sealed(town, before, info, slot, *, expected_name=None):
+    """Inspect one new slot in storage. Never use a chest or touch old gear."""
+    from . import daily_chests, protected_bag
+    from .stash_policy import read_stash_card, stash_category, SEALED_CHEST
+    from .town import storage, highlighted_page
+    app, s = town.app, town.s
+    if (type(slot) is not int or not 0 <= slot < 60 or daily_chests.enabled()
+            or slot in s.get('baseline', []) or slot in s.get('protected_baseline', [])
+            or not s.get('new_slots', {}).get(str(slot)) or s.get('bag_rearranged')
+            or any(s.get(k) for k in ('pickup_intent','navigation_intent','pending_item',
+                                      'pending_deposit','field_burst','stash_plan'))
+            or (s.get('chest_job') or {}).get('intent')):
+        return False
+    if (not storage(before) or highlighted_page(before) != info['page']
+            or info['bag'] != app.last_count or info['occupied'] >= 50
+            or s.get('stash_pages', {}).get(str(info['page'])) != info['occupied']
+            or warehouse_grid(before).count != info['occupied']):
+        raise Blocked('宝箱入库前仓页或剩余格数变化')
+    if not origin(app,slot,before) or protected_bag.locked(before,slot):
+        return False
+    pos = point(slot)
+    app.dev.hover(pos)
+    pause(.45)
+    hovered = app.frame()
+    if not _present(app,pos) or highlighted_page(hovered) != info['page']:
+        raise Blocked('宝箱悬停位置或仓页变化')
+    card = read_stash_card(hovered,slot,app.reader)
+    if (not card or card.action != '存入仓库' or (expected_name and card.name != expected_name)
+            or stash_category(card.name,card.quality) not in (SEALED_CHEST,'神话宝箱原样入库')):
+        return False
+    entry = dict(name=card.name,quality=card.quality,source_key=s['new_slots'][str(slot)])
+    s['stash_plan'] = {str(slot): entry}
+    app.persist()
+    _one(town,before,info,slot,entry)
+    return app.last_count == info['bag']-1 and not s.get('pending_deposit')
+
+
 def _one(town, before, info, slot, entry):
-    from .stash_policy import stash_category
+    from . import daily_chests
+    from .stash_policy import stash_category, SEALED_CHEST
     app, session, pos = town.app, town.s, point(slot)
     dev = app.dev
     if (session.get('pending_item') or session.get('pending_deposit') or
             planned(session, slot, stash_category) != entry):
         raise Blocked('计划或来源已变化，未开始单件入库')
+    sealed=stash_category(entry['name'],entry['quality'])==SEALED_CHEST
+    if sealed and (daily_chests.enabled() or slot in session.get('protected_baseline',[])
+                   or slot in session.get('baseline',[]) or session.get('bag_rearranged')
+                   or session.get('pickup_intent') or session.get('navigation_intent')):
+        return _skip(town,slot,entry,'开箱设置、物品来源或保护状态不允许此次入库')
     if (info['bag'] != app.last_count or warehouse_grid(before).count != info['occupied']
             or vis.scan_grid(before, 499, 767).cells[slot] != 1):
         raise Blocked('入库前容量或占用不一致')
@@ -304,16 +348,25 @@ def _one(town, before, info, slot, entry):
         return _skip(town,slot,entry,'入库前悬停图标无法核实，未点击')
     if not _same_item(_tile(hovered, pos), _tile(final, pos)):
         return _skip(town,slot,entry,'入库前两帧悬停图标不一致，未点击')
-    session['pending_deposit'] = dict(label=label, slot=slot+1, page=info['page'],
-                                      before=info, **entry)
-    app.persist()
     dispatch = app.frame()
     if (_stash_card(dispatch, slot, entry, app.reader, info['page']) != card or
             not _same_item(_tile(final, pos), _tile(dispatch, pos)) or
             not _present(app, pos)):
         raise Blocked('入库键发送前失去目标窗口')
-    if not dev.ctrl.post_click(*pos, contact=1).wait().succeeded:
-        raise Blocked('单件入库返回未知，保留记录，不重发')
+    # Serialize a new sealed-chest transfer with preference saves. Existing
+    # receipts must remain verifiable even if the user subsequently opts in.
+    with daily_chests.permit_click() if sealed else nullcontext(False) as opening:
+        if opening:
+            return _skip(town,slot,entry,'已开启自动开箱，取消尚未提交的宝箱入库')
+        dev.check()
+        if not _present(app,pos) or planned(session,slot,stash_category)!=entry:
+            raise Blocked('入库前来源或鼠标已变化')
+        session['pending_deposit'] = dict(label=label, slot=slot+1, page=info['page'],
+                                          before=info, **entry)
+        app.persist()
+        dev.check()
+        if not dev.ctrl.post_click(*pos, contact=1).wait().succeeded:
+            raise Blocked('单件入库返回未知，保留记录，不重发')
     dev.sent()
     pause(.9)
     confirm_deposit(town,before,info,slot,entry,card,label)

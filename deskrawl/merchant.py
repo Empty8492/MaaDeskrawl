@@ -115,10 +115,11 @@ def read_slot(app,slot,f,in_shop=False,shifted=False):
         return Card('名称待核','待核','保留','对比卡遮挡背包，不参与分解')
     actual=transform(view) if moved else view
     card=_verified_card(app,actual,slot)
-    if not in_shop and not card.inside:
-        from .stash_policy import read_stash_card,stash_category
+    if not in_shop and (not card.inside or not daily_chests.enabled()):
+        from .stash_policy import read_stash_card,stash_category,SEALED_CHEST
         proof=read_stash_card(actual,slot,app.reader)
-        if proof and stash_category(proof.name,proof.quality):
+        category=stash_category(proof.name,proof.quality) if proof else None
+        if category and (category!=SEALED_CHEST or not daily_chests.enabled()):
             card=proof
     x,y=pos
     label='offer' if in_shop else 'bag'
@@ -349,6 +350,41 @@ def trade_menu(f):
     return all(score>=.86 and abs(x-4)<=2 and abs(y-4)<=2 for _,score,_,(x,y) in hits) and hits[0][3]==hits[1][3]
 
 
+def _grocer_hover(frame, point, reader):
+    x, y = point
+    if vis.locate(frame, 'grocer', (x - 116, y - 143, x + 105, y - 8))[0] > .83:
+        return True
+
+    # The old template includes the scenery behind the tooltip. Isolate the
+    # two lines at their calibrated offsets before reading either of them.
+    name = frame[y - 83:y - 59, x - 57:x + 52].astype(np.int16)
+    role = frame[y - 59:y - 37, x - 40:x + 33].astype(np.int16)
+    if name.shape != (24, 109, 3) or role.shape != (22, 73, 3):
+        return False
+    white = np.where(np.ptp(name, axis=2) <= 38,
+                     np.clip((name.min(axis=2) - 115) * 2, 0, 255), 0).astype(np.uint8)
+    blue, green, red = cv2.split(role)
+    orange = np.clip((red - blue) * 2, 0, 255).astype(np.uint8)
+    role_ink = orange >= 90
+    orange_hue = (red - green >= 22) & (green - blue >= 15)
+    name_x, name_y, name_width, name_height = cv2.boundingRect((white >= 90).astype(np.uint8))
+    role_x, role_y, role_width, role_height = cv2.boundingRect(role_ink.astype(np.uint8))
+    if not (87 <= name_width <= 100 and 12 <= name_height <= 18
+            and 48 <= role_width <= 60 and 11 <= role_height <= 17):
+        return False
+    name_center = name_x + name_width / 2 - 57
+    role_center = role_x + role_width / 2 - 40
+    if (abs(name_center - role_center) > 4 or not 20 <= 24 + role_y - name_y <= 26
+            or np.count_nonzero(role_ink & orange_hue) < .85 * np.count_nonzero(role_ink)):
+        return False
+
+    crops = [cv2.resize(np.pad(line, ((2, 3), (4, 5))), None, fx=2, fy=2,
+                        interpolation=cv2.INTER_CUBIC) for line in (white, orange)]
+    (name_text, name_score), (role_text, role_score) = reader._ocr(crops)
+    return (name_text == '商人英格丽德' and name_score >= .98
+            and role_text == '杂货商人' and role_score >= .98)
+
+
 def enter_shop(app):
     from .town import roof
     v=app.frame()
@@ -358,8 +394,7 @@ def enter_shop(app):
         if p is None or vis.role(v):raise Blocked('未确认雪城交易入口')
         xy=(p[0]-445,p[1]+6)
         def vendor(f):
-            return (roof(f)==p and vis.locate(f,'grocer',
-                (xy[0]-116,xy[1]-143,xy[0]+105,xy[1]-8))[0]>.83)
+            return roof(f)==p and _grocer_hover(f,xy,app.reader)
         app.dev.hover(xy)
         pause(.3)
         if not vendor(app.frame()):raise Blocked('未确认杂货商人悬停名称')
@@ -432,7 +467,7 @@ def single_legendary(card,action):
 
 def plan_storage(session,rows):
     """Explicit positives only. A failed sale or a skipped slot is not permission to store."""
-    from .stash_policy import stash_category
+    from .stash_policy import stash_category,SEALED_CHEST
     result={}
     for i,row in rows.items():
         source=session.get('new_slots',{}).get(str(i))
@@ -442,8 +477,18 @@ def plan_storage(session,rows):
             continue
         action = row.get('action')
         gold_bar = (row.get('name'), row.get('quality'), action) == ('金条', '传奇商品', '标记为锁定')
-        if (category and source and row.get('decision')=='保留' and row.get('reason')==category
-                and (action in ('装备','使用','拆分堆叠') or gold_bar) and not row.get('inside')):
+        if category==SEALED_CHEST:
+            # The number of items inside only matters when opening a chest.
+            # Require an unlocked, identified item from this trip instead.
+            allowed=(not daily_chests.enabled() and action=='使用'
+                     and i not in session.get('protected_baseline',[])
+                     and i not in session.get('baseline',[])
+                     and (row.get('reason')==category or
+                          (row.get('reason')=='普通免费宝箱 · 仅允许使用一次' and row.get('inside'))))
+        else:
+            allowed=(row.get('reason')==category and not row.get('inside')
+                     and (action in ('装备','使用','拆分堆叠') or gold_bar))
+        if category and source and row.get('decision')=='保留' and allowed:
             result[str(i)]={'name':row['name'],'quality':row['quality'],'source_key':source}
             row.update(reason='准入 · '+category,blocker=False)
         else:
@@ -459,12 +504,13 @@ def reviewed_chests(app):
     No sale or opening is planned. Origin, icon, lock state and bank action are
     checked again by the live single-item deposit path.
     """
-    from .stash_policy import mythic_card
+    from .stash_policy import mythic_card,sealed_chest_card
     s=app.session
-    done={r.get("source_key") for r in s.get("receipts",[])}
+    done={(r.get("source_key"),r.get("source_slot")) for r in s.get("receipts",[])}
     rows={}
     for key,source in s.get("new_slots",{}).items():
-        if (not key.isdecimal() or not 0<=int(key)<60 or not source or source in done
+        if (not key.isdecimal() or not 0<=int(key)<60 or not source
+                or (source,None) in done or (source,int(key)+1) in done
                 or not source.startswith(s["id"]+"-") or "-opened-" in source):
             continue
         slot=int(key)
@@ -475,6 +521,8 @@ def reviewed_chests(app):
         if crop is None or crop.shape[1]!=388 or crop.shape[0]<320:
             continue
         card=mythic_card(crop,194,crop.shape[0]-19,app.reader,bank=False)
+        if not card and not daily_chests.enabled():
+            card=sealed_chest_card(crop,194,crop.shape[0]-19,app.reader,bank=False)
         if card:
             rows[slot]=card.row(slot)
     return plan_storage(s,rows)

@@ -32,20 +32,52 @@ def clear_town(frame):
             and not channel(frame) and bool(roof(frame)))
 
 
+def _prior_chest_receipts(s,j):
+    """A prior town stop can have freed slots before this daily job began."""
+    from .stash_policy import SEALED_CHEST, stash_category
+    rows=s.get("receipts")
+    if (not isinstance(rows,list) or not rows or not s.get("stash_reviewed")
+            or j.get("store_offset")!=len(rows) or not s.get("id")):
+        return False
+    seen=set()
+    for row in rows:
+        if not isinstance(row,dict):
+            return False
+        source,slot=row.get("source_key"),row.get("source_slot")
+        if (not isinstance(source,str) or not source.startswith(s["id"]+"-")
+                or type(slot) is not int or not 1<=slot<=60 or (source,slot) in seen
+                or row.get("freed")!=1 or not row.get("destination")
+                or stash_category(row.get("name"),row.get("quality")) not in
+                (SEALED_CHEST,"神话宝箱原样入库")
+                or s.get("new_slots",{}).get(str(slot-1))==source):
+            return False
+        seen.add((source,slot))
+    return True
+
+
 def _unsubmitted_switch(w, reason):
-    """A refused preflight may leave the shop only to finish a requested switch."""
+    """Leave town only after a demonstrably unsubmitted first sale."""
     from .bulk_sale import UNVERIFIED_BASELINE
     f=w.farm
     s=f.session
     j=s.get("chest_job") or {}
-    return (reason==UNVERIFIED_BASELINE and s.get("stage")=="warehouse_chests"
-            and f.mode=="rift50" and w.target=="gray4" and s.get("returned")
-            and type(f.last_count) is int and 0<f.last_count<60
+    if (w.target!="gray4" or type(f.last_count) is not int
+            or s.get("stage")!="warehouse_chests" or not s.get("returned")):
+        return False
+    switch=(f.mode=="rift50" and 0<f.last_count<60 and reason==UNVERIFIED_BASELINE
+            and not s.get("receipts"))
+    full=(f.mode=="gray4" and s.get("mode")=="gray4" and s.get("used")==f.last_count==60
+          and reason in (UNVERIFIED_BASELINE,"未确认杂货商人悬停名称")
+          and not any(s.get(k) for k in ("gate_recheck","route_only","bulk_skipped","salvaged",
+                                         "merchant_checked","no_space"))
+          and (not (s.get("receipts") or s.get("stash_reviewed")) or _prior_chest_receipts(s,j))
+          and not any(j.get(k) for k in ("offers","reviewed","isolating","allow_store_all")))
+    return ((switch or full)
             and j.get("daily") and j.get("active") and j.get("batch")==1
             and j.get("step")=="bulk" and j.get("town") and j.get("bulk_equipment")
             and not any(j.get(k) for k in ("intent","pending_boxes","opened","taken","sold","salvaged","stored"))
             and not any(s.get(k) for k in (*IN_FLIGHT,"navigation_intent","field_burst","chest_check",
-                                           "bulk_checked","sold","receipts","stash_plan","bag_rearranged")))
+                                           "bulk_checked","sold","stash_plan","bag_rearranged")))
 
 
 def queue(w, reason):
@@ -131,6 +163,11 @@ def step(w, frame):
         # Already in battle: verify world map, never R from an unknown stage.
         if intent:
             return _wait(w,"等待上次导航结果，暂不改图")
+        # Verifying the map alone cannot free inventory or settle a pickup.
+        # Avoid a tight loop reopening the bag after repeated full checks.
+        if (s.get("recovery_from")=="full" and f.mode==w.target=="gray4"
+                and f.last_count==60 and s.get("used")==60):
+            s["bag_blocked"]=True
         w.fallback("已在战斗，核对炼狱灰 4")
         f.stash.advance("arrival",route_only=True)
         return
