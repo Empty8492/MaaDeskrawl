@@ -218,6 +218,20 @@ class ThroneDevice:
         self._permission()
         return h
 
+    def focus_report(self, info):
+        """The statistics window sometimes returns focus to the battlefield on key-up."""
+        self._permission()
+        if (self.hwnd != self.root.hwnd or info.pid != self.pid or info.title != PANEL
+                or self.refresh() != {info.hwnd:info} or not info.valid()
+                or not USER.IsWindowEnabled(info.hwnd)):
+            raise Blocked("战报窗口变化，放弃前台交接")
+        self._permission()
+        USER.SetForegroundWindow(info.hwnd)
+        # No fallback key, click or forced activation. The caller still has
+        # to observe a stable foreground HWND and adopt it before any input.
+        time.sleep(.15)
+        self.transition({self.hwnd,info.hwnd})
+
     def key(self, name):
         if name not in self.KEYS:
             raise Blocked("王座快捷键不在许可范围")

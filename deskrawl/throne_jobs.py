@@ -121,6 +121,8 @@ class Jobs:
         until = time.monotonic()+9
         candidate = None
         since = 0
+        background = None
+        requested = False
         while time.monotonic() < until:
             known = self.dev.refresh()
             fresh = set(known)-old
@@ -129,6 +131,21 @@ class Jobs:
             foreground = self.dev.transition({self.dev.hwnd, *fresh}, opening=True)
             if old.issubset(known) and len(fresh)==1:
                 h, = fresh
+                if (kind == "report" and not old and not requested
+                        and foreground == self.root and self.dev.hwnd == self.root):
+                    if background != known[h]:
+                        background, since = known[h], time.monotonic()
+                    elif time.monotonic()-since >= .8:
+                        requested = True
+                        frame = self.dev._view(h).frame()
+                        panel = self._sample(h,frame,kind)
+                        if panel and panel.page in ("battle","logs","loot"):
+                            self.dev.focus_report(known[h])
+                            until = time.monotonic()+3
+                    candidate = None
+                    time.sleep(.10)
+                    continue
+                background = None
                 if foreground != h:
                     candidate = None
                 elif known[h] == candidate and time.monotonic()-since >= .55:
@@ -139,7 +156,7 @@ class Jobs:
                     candidate = known[h]
                     since = time.monotonic()
             else:
-                candidate = None
+                candidate = background = None
             time.sleep(.10)
         raise Blocked("未取得唯一新面板，保留现场")
 
@@ -225,7 +242,8 @@ class Jobs:
                               stable=("auto_collect","protect_trade","each_stage"))
         self.w.accept(settings)
         self._click(settings,"history")
-        log = self._read(b,"butler",test=lambda x:x.page=="history",stable=("collected_total",))
+        log = self._read(b,"butler",test=lambda x:x.page=="history" and
+                         "collected_total" in x.data,stable=("collected_total",))
         self.w.accept(log)
         if original=="settings":
             self._click(log,"settings")
@@ -321,6 +339,11 @@ class Jobs:
         self.w.accept(p)
         if p.page!="skills":
             raise Blocked("英雄页不是技能页，保持当前选择")
+        if "active_team" in p.buttons:
+            self._click(p,"active_team",fields=("hero",))
+            p = self._read(h,"heroes",test=lambda q:q.page=="skills" and
+                           len(q.data.get("roster",[]))==4,stable=("hero","roster","skills"))
+            self.w.accept(p)
         # Include the original selection in the rotation. Otherwise restoring
         # that tab at the end of every visit permanently skips one active hero.
         initial = p.data["hero"]

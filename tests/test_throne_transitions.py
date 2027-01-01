@@ -92,6 +92,27 @@ class TransitionTest(TestCase):
             Jobs(SimpleNamespace(dev=dev))._new("heroes")
         dev.adopt.assert_not_called()
 
+    @patch("deskrawl.throne_jobs.time.sleep")
+    @patch("deskrawl.throne_jobs.time.monotonic")
+    def test_report_foreground_fallback_only_after_visual_identity(self, clock, sleep):
+        for recognized in (False,True):
+            clock.side_effect = (i / 5 for i in range(250))
+            dev=Mock(hwnd=12)
+            dev.root.hwnd=12
+            dev.refresh.return_value={23:"panel"}
+            dev.transition.side_effect=lambda *a,**kw:23 if dev.focus_report.called else 12
+            job=Jobs(SimpleNamespace(dev=dev))
+            job._sample=Mock(return_value=SimpleNamespace(page="logs") if recognized else None)
+            if recognized:
+                self.assertEqual(23,job._new("report"))
+                dev.focus_report.assert_called_once_with("panel")
+                dev.adopt.assert_called_once_with({23})
+            else:
+                with self.assertRaises(Blocked):
+                    job._new("report")
+                dev.focus_report.assert_not_called()
+            dev.click.assert_not_called()
+
     def test_only_countdown_is_volatile(self):
         def seen(value):
             return _observed(dict(nests=["空窝", value, "可破壳"]), "nests")

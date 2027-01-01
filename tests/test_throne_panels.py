@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import cv2
 import numpy as np
 
-from deskrawl.throne_panels import CLOSE, SIZES, Panels, _close_mark
+from deskrawl.throne_panels import CLOSE, SIZES, Panels, _close_mark, _active_rows
 
 
 def hero_frame():
@@ -26,6 +26,31 @@ X_STROKES = (((-6, -6), (6, 6)), ((-6, 6), (6, -6)))
 
 
 class CloseMarkTests(unittest.TestCase):
+    def test_bench_selection_cannot_supply_the_four_team_indices(self):
+        frame = hero_frame()
+        frame[59:77,38:195] = (55,210,240)
+        self.assertFalse(_active_rows(frame))
+        frame = hero_frame()
+        frame[57:70,25:38] = (55,210,240)
+        for i in (1,2,3):
+            frame[57+i*79:70+i*79,25:38] = (221,240,248)
+        self.assertTrue(_active_rows(frame))
+        frame[54+79:73+79,22:41] = 0
+        self.assertFalse(_active_rows(frame))
+
+    def test_narrow_history_count_requires_blank_margins(self):
+        reader = Panels(Mock())
+        a = np.full((695,605,3),230,np.uint8)
+        for extra in (False,True):
+            if extra:
+                a[123,210] = 0
+            reader.read=Mock(side_effect=[["星辉管家","收取保护","收取保护"],["","",""],
+                                          ["自动收取","",""],["5"],[]])
+            p = Mock(buttons={},data={})
+            self.assertTrue(reader._butler(a,p))
+            self.assertEqual(p.page,"history")
+            self.assertEqual(p.data.get("collected_total"),None if extra else 5)
+
     def test_same_cross_in_normal_and_hover_colors(self):
         for color in ((221, 240, 248), (72, 198, 240), (245, 155, 72)):
             with self.subTest(color=color):

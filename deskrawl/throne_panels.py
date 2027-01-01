@@ -42,6 +42,15 @@ def _yellow(a):
     return float(((r > 210) & (g > 155) & (b < 145)).mean())
 
 
+def _active_rows(a):
+    # The first icon has a gold index, the other three have cream indices
+    # with dark digits. Bench heroes and unlock prompts have no such badges.
+    badges = [a[54+i*79:73+i*79,22:41] for i in range(4)]
+    return (_yellow(badges[0]) > .13 and
+            all(float((np.max(b,axis=2)<80).mean())>.20 for b in badges) and
+            all(float((np.min(b,axis=2)>185).mean())>.12 for b in badges[1:]))
+
+
 def pet_icon(frame):
     """Sea-green pet head above a pale chin, between the two toolbar buttons."""
     from .throne_vision import _normalize_frame, _has_toolbar
@@ -200,8 +209,17 @@ class Panels:
                 p.data["each_stage"] = bool(float(a[419:438,473:479,2].mean()) < 155)
             return True
         label, count, protections = self.read(a, [(192,135,283,156),(199,112,278,139),(255,163,344,189)])
-        if label == "自动收取" and integer(count) is not None:
+        if label == "自动收取":
             p.page = "history"
+            if integer(count) is None:
+                # Single digits surrounded by wide blank margins can grow
+                # spurious suffixes in OCR. Never truncate a wider number.
+                ink = cv2.cvtColor(a[116:137,195:282],cv2.COLOR_BGR2GRAY) < 125
+                if ink[:, :29].any() or ink[:, 57:].any():
+                    return True
+                count = self.read(a,[(224,116,252,136)],.94)[0]
+                if not re.fullmatch(r"\d",count):
+                    return True
             p.data["collected_total"] = integer(count)
             if m := re.search(r"暂缓\(?(\d+)\)?",protections):
                 p.data["protected_count"] = int(m[1])
@@ -272,7 +290,14 @@ class Panels:
         if "技能" not in tab or hero not in names or not lv:
             return True
         p.page = "skills"
-        rows = self.read(a, [(91,62+i*79,194,93+i*79) for i in range(4)])
+        rows = []
+        if _active_rows(a):
+            visible = self.read(a, [(91,62+i*79,194,93+i*79) for i in range(4)])
+            if len(set(visible))==4 and set(visible)<=names:
+                rows = visible
+        elif (_yellow(a[59:77,38:195])>.60 and
+              self.one(a,(98,57,152,78))=="上方4位"):
+            p.buttons["active_team"] = (110,68)
         p.data.update(hero=hero, hero_level=int(lv[1]), roster=rows)
         if integer(gold) is not None:
             p.data["gold"] = integer(gold)
