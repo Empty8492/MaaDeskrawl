@@ -265,15 +265,19 @@ class Jobs:
         p = self._read(h,"report",stable=("logs",))
         self.w.accept(p)
         q = p
+        observed = {p.page:p.data}
         for target in ("logs", "loot", "battle"):
             if p.page==target or target not in q.buttons:
                 continue
             self._click(q,target)
             q = self._read(h,"report",test=lambda x:x.page==target,stable=("logs","equipment_counts"))
             self.w.accept(q)
+            observed[q.page] = q.data
         if q.page!=p.page and p.page in q.buttons:
             self._click(q,p.page)
-        self.w.emit("战报核验","已核对王座战报、可见日志和战利品")
+        checked = [label for page,key,label in (("logs","logs","日志"),("loot","equipment_counts","战利品"),
+                                                ("battle","combat","战斗统计")) if observed.get(page,{}).get(key)]
+        self.w.emit("战报核验","已读到"+"、".join(checked) if checked else "本轮无可核实的记录")
 
     def eggs(self):
         # One egg, its receipt and the associated registration are one transaction.

@@ -189,6 +189,18 @@ class ReportTests(unittest.TestCase):
         panel = read_report(report_frame("loot")[:258], reader)
         self.assertEqual(panel.data["equipment_counts"], {"稀有":3,"普通":1})
 
+    def test_unreadable_live_clock_needs_three_distinct_combat_rows(self):
+        reader=Mock()
+        for hero in ("狂战士","赤焰法师"):
+            reader._ocr.side_effect = [reads(*_HEADER), reads("输出","承伤","治疗"),
+                                       reads("","全队10K","暗夜游侠","5K","赤焰法师","3K",hero,"1K")]
+            panel=read_report(report_frame("battle"),reader)
+            if hero=="狂战士":
+                self.assertEqual(panel.data["combat"],[])
+                self.assertIn("logs",panel.buttons)
+            else:
+                self.assertIsNone(panel)
+
     def test_click_targets_scale_only_after_the_resized_header_validates(self):
         reader = Mock()
         reader._ocr.side_effect = [

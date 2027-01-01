@@ -77,6 +77,94 @@ class ThroneLedgerTests(unittest.TestCase):
         self.assertEqual((latest["source"], latest["seconds"]), ("横幅与战报日志", 113.70))
         self.assertEqual(latest["when"], at("21:49:05"))
 
+    def test_banner_then_log_keeps_one_win_and_holds_conflicting_gold(self):
+        banner = result("通关", "00:01", 186.15, "简单 9-5", gold=535)
+        self.ledger.observe_banner(banner, "简单 9-6", at("00:01:29", day=2))
+        first, = self.ledger.observe_banner(banner, "简单 9-6", at("00:01:30", day=2))
+        detail = {**banner, "gold": 246}
+        self.assertEqual(self.ledger.observe_logs([detail], at("00:09:31", day=2)), [])
+        book = snapshot(self.folder)
+        row, = book["runs"]
+        self.assertEqual((book["wins"], book["baseline_wins"], row["id"]), (1, 0, first["id"]))
+        self.assertEqual(row["source"], "横幅与战报日志")
+        self.assertIsNone(row["gold"])
+        self.assertTrue(row["gold_conflict"])
+        self.assertEqual(row["gold_sources"], {"战场横幅": 535, "战报日志": 246})
+        self.assertIsNone(self.ledger._db.execute("SELECT gold FROM runs WHERE id=?", (row["id"],)).fetchone()[0])
+
+    def test_log_first_joins_the_same_banner_across_midnight_and_survives_reopen(self):
+        detail = result("通关", "23:59", 186.15, "简单 9-5", gold=246)
+        self.ledger.observe_logs([detail], at("23:59:59"))
+        original, = snapshot(self.folder)["runs"]
+        banner = {**detail, "gold": 535}
+        self.ledger.observe_banner(banner, "简单 9-6", at("00:00:12", day=2))
+        self.assertEqual(self.ledger.observe_banner(banner, "简单 9-6", at("00:00:13", day=2)), [])
+
+        resumed = self.open_ledger()
+        resumed.observe_banner(banner, "简单 9-6", at("00:00:18", day=2))
+        self.assertEqual(resumed.observe_banner(banner, "简单 9-6", at("00:00:19", day=2)), [])
+        row, = snapshot(self.folder)["runs"]
+        self.assertEqual((row["id"], row["time"], row["source"]), (original["id"], "23:59", "横幅与战报日志"))
+        self.assertIsNone(row["gold"])
+        self.assertEqual(row["gold_sources"], {"战场横幅": 535, "战报日志": 246})
+
+    def test_log_refinement_does_not_override_an_existing_banner_amount(self):
+        banner = result("通关", "00:01", 186.15, "简单 9-5", gold=535)
+        self.ledger.observe_banner(banner, "简单 9-6", at("00:01:29", day=2))
+        self.ledger.observe_banner(banner, "简单 9-6", at("00:01:30", day=2))
+        detail = result("通关", "00:01", 186.15, "简单 9-5")
+        self.ledger.observe_logs([detail], at("00:02:20", day=2))
+        self.assertEqual(snapshot(self.folder)["runs"][0]["gold"], 535)
+
+        for second in ("21", "22"):
+            self.assertEqual(self.ledger.observe_logs([{**detail, "gold": 246}], at(f"00:02:{second}", day=2)), [])
+        row, = snapshot(self.folder)["runs"]
+        self.assertTrue(row["gold_conflict"])
+        self.assertIsNone(row["gold"])
+        self.assertEqual(row["gold_sources"]["战报日志"], 246)
+        self.assertEqual(row["gold_sources"]["战场横幅"], 535)
+
+    def test_other_durations_and_a_new_days_equal_duration_remain_separate(self):
+        banner = result("通关", "00:01", 186.15, "简单 9-5", gold=535)
+        self.ledger.observe_banner(banner, "简单 9-6", at("00:01:29"))
+        self.ledger.observe_banner(banner, "简单 9-6", at("00:01:30"))
+        self.ledger.observe_logs([{**banner, "seconds": 171.20, "gold": 500}], at("00:01:45"))
+        self.ledger.observe_logs([{**banner, "gold": 246}], at("00:01:45", day=2))
+        rows = snapshot(self.folder)["runs"]
+        self.assertEqual(len(rows), 3)
+        self.assertCountEqual([(row["seconds"], row["gold"]) for row in rows],
+                            [(186.15, 535), (171.20, 500), (186.15, 246)])
+        self.assertNotIn("横幅与战报日志", {row["source"] for row in rows})
+
+    def test_short_two_source_candidate_stays_in_review_without_assigning_two_wins(self):
+        banner = result("通关", "00:01", 20.15, "简单 9-5", gold=535)
+        self.ledger.observe_banner(banner, "简单 9-6", at("00:01:02"))
+        first, = self.ledger.observe_banner(banner, "简单 9-6", at("00:01:03"))
+        self.assertEqual(self.ledger.observe_logs([{**banner, "gold": 246}], at("00:01:56")), [])
+        book = snapshot(self.folder)
+        row, = book["runs"]
+        self.assertEqual((row["id"], row["source"]), (first["id"], "战场横幅"))
+        self.assertIsNone(row["gold"])
+        review, = book["settlement_review"]
+        self.assertEqual(review["candidate_runs"], [first["id"]])
+        self.assertEqual((review["source"], review["gold"]), ("战报日志", 246))
+
+    def test_competing_short_runs_do_not_get_linked_by_their_gold_amounts(self):
+        first = result("通关", "00:01", 20.15, "简单 9-5", gold=246)
+        second = {**first, "gold": 535}
+        self.ledger.observe_logs([second, first], at("00:01:40"))
+        before = snapshot(self.folder)
+        self.assertEqual(before["baseline_wins"], 2)
+
+        self.ledger.observe_banner(second, "简单 9-6", at("00:01:42"))
+        self.assertEqual(self.ledger.observe_banner(second, "简单 9-6", at("00:01:43")), [])
+        book = snapshot(self.folder)
+        self.assertEqual((book["wins"], book["baseline_wins"]), (0, 2))
+        self.assertEqual({row["source"] for row in book["runs"]}, {"战报日志"})
+        review, = book["settlement_review"]
+        self.assertCountEqual(review["candidate_runs"], [row["id"] for row in before["runs"]])
+        self.assertEqual((review["source"], review["gold"]), ("战场横幅", 535))
+
     def test_reconnect_reuses_same_minute_occurrences_and_refines_fields(self):
         older = result("战败", "21:48", 113.70)
         self.ledger.observe_logs([older, older], at("21:48:29"))

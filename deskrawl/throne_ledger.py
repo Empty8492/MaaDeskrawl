@@ -19,6 +19,11 @@ _DIFFICULTY = {name: rank for rank, name in enumerate(("简单", "普通", "困�
 _LOG_SOURCE = "战报日志"
 _BANNER_SOURCE = "战场横幅"
 _MATCHED_SOURCE = "横幅与战报日志"
+_LOG_MINUTE = timedelta(minutes=1)
+_BANNER_GRACE = timedelta(seconds=10)
+# Settlements remain visible briefly after the log's minute rolls over.
+_BANNER_DISPLAY_TIME = timedelta(seconds=20)
+_RESULT_WINDOW = _LOG_MINUTE + _BANNER_DISPLAY_TIME
 _PENDING = ("pending", "review")
 
 _SCHEMA = """
@@ -280,10 +285,55 @@ def _restore_log_dates(rows, previous):
 def _matches_result(observation, row):
     if observation["kind"] != row["kind"] or observation["level"] != row["level"]:
         return False
-    for key in ("seconds", "gold"):
-        if key in observation and row[key] is not None and observation[key] != row[key]:
+    return observation.get("seconds") is None or row["seconds"] is None or observation["seconds"] == row["seconds"]
+
+
+def _gold_evidence(row, old_log_amount=None):
+    if "gold_sources" in row:
+        return dict(row["gold_sources"])
+    if row.get("gold") is None:
+        return {}
+    source = row["source"]
+    if source == _MATCHED_SOURCE:
+        # Older merged rows did not preserve the source amounts.
+        source = _LOG_SOURCE if row["gold"] == old_log_amount else _BANNER_SOURCE
+    return {source: row["gold"]}
+
+
+def _apply_gold(row, evidence):
+    if not evidence:
+        return
+    row["gold_sources"] = evidence
+    amounts = set(evidence.values())
+    if len(amounts) > 1:
+        row["gold_conflict"] = True
+    row["gold"] = None if row.get("gold_conflict") or row.get("gold_pending") else next(iter(amounts))
+
+
+def _can_link_result(log, banner, minute, log_seen, banner_seen):
+    log_gold = log.get("gold_sources", {}).get(_LOG_SOURCE, log.get("gold"))
+    banner_gold = banner.get("gold_sources", {}).get(_BANNER_SOURCE, banner.get("gold"))
+    if log_gold is not None and banner_gold is not None and log_gold != banner_gold:
+        if log.get("seconds") is None or banner.get("seconds") is None:
             return False
-    return True
+    duration = banner.get("seconds") or log.get("seconds")
+    if not duration:
+        return False
+    # A minute-precision log and a late banner can describe two short attempts.
+    # Link only when a whole matching fight cannot fit between their evidence intervals.
+    floor = _date_time(minute)
+    last_log_end = min(floor + _LOG_MINUTE, max(floor, _date_time(log_seen)))
+    banner_end = _date_time(banner_seen)
+    possible_gap = max(banner_end - floor, last_log_end - banner_end + _BANNER_DISPLAY_TIME)
+    return possible_gap < timedelta(seconds=duration)
+
+
+def _repeated_banner(receipt, prior, when):
+    if prior["source"] not in (_BANNER_SOURCE, _MATCHED_SOURCE) or not _matches_result(receipt, prior):
+        return False
+    original = json.loads(prior["data"]).get("banner_at") or prior["when_seen"]
+    elapsed = abs(_date_time(when) - _date_time(original))
+    return elapsed <= _RESULT_WINDOW and elapsed + _BANNER_GRACE < timedelta(seconds=receipt["seconds"])
 
 
 def _newer(left, right):
@@ -431,44 +481,71 @@ class Ledger:
         inserted = []
         with self._db:
             self._db.execute("BEGIN IMMEDIATE")
+            observed = _date_time(when)
             recent = self._db.execute(
-                "SELECT * FROM runs WHERE kind=? AND level=? ORDER BY id DESC LIMIT 8", (kind, level)
-            )
-            for prior in recent.fetchall():
-                elapsed = _date_time(when) - _date_time(prior["ended"])
-                if (timedelta(seconds=-2) <= elapsed <= timedelta(seconds=65)
-                        and _matches_result(receipt, prior)):
-                    if prior["source"] == _LOG_SOURCE:
-                        merged = {**receipt, **json.loads(prior["data"]), "source": _MATCHED_SOURCE}
-                        self._db.execute(
-                            "UPDATE runs SET seconds=?,gold=?,source=?,data=? WHERE id=?",
-                            (merged.get("seconds"), merged.get("gold"), _MATCHED_SOURCE, _json(merged), prior["id"]),
-                        )
-                    break
-            else:
-                inserted.append(self._insert_result(receipt, when, False, _BANNER_SOURCE))
+                "SELECT * FROM runs WHERE kind=? AND level=? AND ended BETWEEN ? AND ? ORDER BY ended DESC, id DESC",
+                (kind, level, _utc(observed - 2 * _RESULT_WINDOW), _utc(observed + _BANNER_GRACE)),
+            ).fetchall()
+            if not any(_repeated_banner(receipt, prior, when) for prior in recent):
+                matches = [prior for prior in recent if prior["source"] == _LOG_SOURCE
+                           and observed - _RESULT_WINDOW <= _date_time(prior["ended"])
+                           and _matches_result(receipt, prior)]
+                if not matches:
+                    inserted.append(self._insert_result(receipt, when, False, _BANNER_SOURCE))
+                elif len(matches) == 1 and _can_link_result(json.loads(matches[0]["data"]), receipt,
+                                                           matches[0]["ended"], matches[0]["when_seen"], when):
+                    self._link_result(matches[0], receipt, _BANNER_SOURCE, when)
+                else:
+                    self._review_settlement(receipt, when, _BANNER_SOURCE, matches)
         self._banner_committed = True
         return inserted
 
+    def _link_result(self, prior, incoming, source, when):
+        saved = json.loads(prior["data"])
+        evidence = _gold_evidence(saved)
+        if incoming.get("gold") is not None:
+            evidence[source] = incoming["gold"]
+        merged = {**saved, **incoming} if source == _LOG_SOURCE else {**incoming, **saved}
+        merged.pop("minute", None)
+        merged["source"] = _MATCHED_SOURCE
+        merged["banner_at"] = prior["when_seen"] if source == _LOG_SOURCE else when
+        _apply_gold(merged, evidence)
+        ended = _utc(incoming["minute"]) if source == _LOG_SOURCE else prior["ended"]
+        self._db.execute(
+            "UPDATE runs SET ended=?, seconds=?, gold=?, source=?, data=? WHERE id=?",
+            (ended, merged.get("seconds"), merged.get("gold"), _MATCHED_SOURCE, _json(merged), prior["id"]),
+        )
+
+    def _review_settlement(self, incoming, when, source, matches):
+        reviews = _state(self._db, "settlement_review", [])
+        reviews.append({**incoming, "source": source, "when": when, "session": self.session,
+                        "candidate_runs": [prior["id"] for prior in matches]})
+        _put(self._db, "settlement_review", reviews)
+        for prior in matches:
+            if incoming.get("gold") is None or prior["gold"] is None or incoming["gold"] == prior["gold"]:
+                continue
+            data = json.loads(prior["data"])
+            evidence = _gold_evidence(data)
+            data["gold_pending"] = True
+            _apply_gold(data, evidence)
+            self._db.execute("UPDATE runs SET gold=NULL,data=? WHERE id=?", (_json(data), prior["id"]))
+
     def _log_result(self, row, when, baseline):
-        earliest = _utc(_date_time(row["minute"]) - timedelta(seconds=10))
-        latest = _utc(_date_time(row["minute"]) + timedelta(seconds=70))
+        minute = _date_time(row["minute"])
         candidates = self._db.execute(
-            """SELECT * FROM runs WHERE level=? AND kind=? AND source='战场横幅'
-               AND ended BETWEEN ? AND ? ORDER BY ended DESC""",
-            (row["level"], row["kind"], earliest, latest),
+            """SELECT * FROM runs WHERE level=? AND kind=? AND source=?
+               AND ended BETWEEN ? AND ? ORDER BY ended DESC, id DESC""",
+            (row["level"], row["kind"], _BANNER_SOURCE, _utc(minute - _BANNER_GRACE), _utc(minute + _RESULT_WINDOW)),
         )
         matches = [prior for prior in candidates if _matches_result(row, prior)]
-        if len(matches) == 1:
-            prior = matches[0]
-            merged = {**json.loads(prior["data"]), **row, "source": _MATCHED_SOURCE, "baseline": False}
-            merged.pop("minute", None)
-            self._db.execute(
-                "UPDATE runs SET ended=?, seconds=?, gold=?, source=?, data=? WHERE id=?",
-                (_utc(row["minute"]), merged.get("seconds"), merged.get("gold"), merged["source"],
-                 _json(merged), prior["id"]),
-            )
-            return prior["id"], None
+        if matches:
+            if len(matches) == 1 and _can_link_result(row, json.loads(matches[0]["data"]),
+                                                     row["minute"], when, matches[0]["when_seen"]):
+                prior = matches[0]
+                self._link_result(prior, row, _LOG_SOURCE, when)
+                return prior["id"], None
+            self._review_settlement(row, when, _LOG_SOURCE, matches)
+            return None, None
         inserted = self._insert_result(row, when, baseline, _LOG_SOURCE, row["minute"])
         return inserted["id"], inserted
 
@@ -577,6 +654,11 @@ class Ledger:
             data.pop("minute", None)
             actual = _merge({key: val for key, val in prior.items() if val is not None}, data)
             if table == "runs":
+                if prior["source"] == _MATCHED_SOURCE or "gold_sources" in prior:
+                    evidence = _gold_evidence(prior, old.get("gold"))
+                    if data.get("gold") is not None:
+                        evidence[_LOG_SOURCE] = data["gold"]
+                    _apply_gold(actual, evidence)
                 self._db.execute("UPDATE runs SET seconds=?,gold=?,data=? WHERE id=?",
                                  (actual.get("seconds"), actual.get("gold"), _json(actual), ref))
             else:
@@ -912,6 +994,7 @@ def _empty():
         wins=0, losses=0, baseline_wins=0, baseline_losses=0, average_seconds=None,
         best_seen=None, best_clear=None, last_result_at=None, stall=None, runs=[], loot=[], actions=[],
         pending=None, inventory={}, observations={}, recent_deaths=[],
+        settlement_review=[],
     )
 
 
@@ -949,4 +1032,5 @@ def _snapshot(db):
         runs=runs, loot=loot, actions=actions, pending=_pending(db),
         stall=_stall(runs, level.get("level")), inventory=_state(db, "inventory", {}),
         observations=_state(db, "observations", {}), recent_deaths=_state(db, "pending_deaths", []),
+        settlement_review=_state(db, "settlement_review", [])[-200:],
     )

@@ -249,7 +249,11 @@ def _read_battle(gray, reader):
         boxes.extend(((49, y - 11, 174, y + 11), (279, y - 11, 391, y + 11)))
     summary, total, *values = _read(gray, boxes, reader, .78)
     if not any(norm(summary).startswith(label) for label in ("本关", "上一场", "今日")):
-        return None
+        # The timer and summary change during battle. Three distinct team
+        # rows plus all three statistic selectors still identify the page,
+        # but don't publish a stat without its time range.
+        names = {m[0] for hero in values[::2] if (m := re.match(_HERO, hero))}
+        return [] if len(names) >= 3 else None
     combat = [" · ".join(text for text in (summary, total) if text)]
     combat.extend(f"{hero} · {stat}" for hero, stat in zip(values[::2], values[1::2])
                   if re.match(_HERO, hero) and re.search(r"\d", stat))
