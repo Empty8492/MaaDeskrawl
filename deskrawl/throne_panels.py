@@ -314,7 +314,10 @@ class Panels:
         p.page = "other"
         names = {s.split("/")[0] for s in THRONE_SKILLS}
         if hero not in names:
-            hero = self.one(a,(261,100,332,126))
+            # The info glyph moves with the name. Exclude it without
+            # clipping the last character of a four-character name.
+            four, short = self.read(a,[(263,98,354,129),(261,100,332,126)],.91)
+            hero = four if len(four)==4 and four in names else short
         lv = re.fullmatch(r"Lv\.?(\d+)/\d+",level,re.I)
         if "技能" not in tab or hero not in names or not lv:
             return True

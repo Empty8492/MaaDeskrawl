@@ -95,6 +95,19 @@ class HeroRosterTests(unittest.TestCase):
 
 
 class CloseMarkTests(unittest.TestCase):
+    def test_four_character_hero_excludes_information_glyph(self):
+        panels=Panels(Mock())
+        frame=hero_frame()
+        mark(frame,X_STROKES,(221,240,248))
+        panels.read=Mock(side_effect=[
+            ["英雄","英雄·技能","圣光祭司日","Lv.14/30","12,685"],
+            ["圣光祭司","圣光祭"],
+            ["圣光束缚","Lv.12","82"],["圣光鼓舞","Lv.12","82"]])
+        p=panels.identify(frame)
+        self.assertEqual(p.data["hero"],"圣光祭司")
+        self.assertEqual(p.data["roster"],[])
+        self.assertEqual(set(p.buttons),{"close"})
+
     def test_bench_selection_cannot_supply_the_four_team_indices(self):
         frame = hero_frame()
         frame[59:77,38:195] = (55,210,240)
