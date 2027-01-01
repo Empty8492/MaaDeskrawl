@@ -63,7 +63,10 @@ class Jobs:
                     self.w.emit("提醒","面板未完全收起，停止操作并保留现场")
                     raise
 
-    def _sample(self, h, frame, expected=None):
+    def _sample(self, h, frame, expected=None, *, closing=False):
+        if closing and expected=="report" and self.created and self.created[-1]==(h,"report"):
+            from .throne_report import read_report
+            return read_report(frame,self.w.panels.reader,close_only=True)
         panel = self.w._identify(frame)
         if panel is None or (expected and panel.kind != expected):
             return None
@@ -76,7 +79,7 @@ class Jobs:
             return
         save(folder/(label+"-latest.png"),frame)
 
-    def _read(self, h, kind, *, until=None, test=None, stable=()):
+    def _read(self, h, kind, *, until=None, test=None, stable=(), closing=False):
         start = time.monotonic()
         end = until or start+12
         grace = False
@@ -98,7 +101,7 @@ class Jobs:
                     prior = None
                     time.sleep(.15)
                     continue
-                panel = self._sample(h,frame,kind)
+                panel = self._sample(h,frame,kind,closing=closing)
                 self.dev._permission()
                 if panel and (not test or test(panel)):
                     signature = (panels[h],panel.kind,panel.page,panel.scale,panel.buttons,
@@ -179,7 +182,7 @@ class Jobs:
             raise Blocked("未确认操作按钮")
         h, kind = self.created[-1]
         def verify(frame):
-            f = self._sample(h,frame,kind)
+            f = self._sample(h,frame,kind,closing=button=="close")
             return (f is not None and f.page==p.page and button in f.buttons
                     and f.point(button)==p.point(button)
                     and all(_observed(f.data,k)==_observed(p.data,k) for k in fields))
@@ -203,7 +206,7 @@ class Jobs:
 
     def _close(self):
         h, kind = self.created[-1]
-        p = self._read(h,kind)
+        p = self._read(h,kind,closing=True)
         self._click(p,"close")
         prior = self.created[-2][0] if len(self.created)>1 else self.root
         until = time.monotonic()+5

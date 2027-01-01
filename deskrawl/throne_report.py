@@ -275,7 +275,7 @@ def _read_loot(gray, reader):
     return _equipment_counts(counters)
 
 
-def read_report(frame, reader):
+def read_report(frame, reader, *, close_only=False):
     """Return the verified statistics panel and visible main navigation targets."""
     if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.dtype != np.uint8:
         return None
@@ -294,6 +294,10 @@ def read_report(frame, reader):
     selection = _header(image, gray, reader)
     if selection is None:
         return None
+    if close_only:
+        # Counters and the current battle summary change even while the
+        # cursor is over X. This path can neither record data nor navigate.
+        return Panel("report", selection, scale, data={}, buttons={"close":_CLOSE})
 
     data = {"logs": [], "combat": [], "equipment_counts": {}}
     readers = {"logs": ("logs", _read_logs), "battle": ("combat", _read_battle), "loot": ("equipment_counts", _read_loot)}

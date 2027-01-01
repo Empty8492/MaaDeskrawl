@@ -34,6 +34,19 @@ def report_frame(page):
 
 
 class ReportTests(unittest.TestCase):
+    def test_live_report_cleanup_requires_the_complete_header_and_x(self):
+        reader=Mock()
+        reader._ocr.return_value=reads(*_HEADER)
+        frame=report_frame("battle")
+        panel=read_report(frame,reader,close_only=True)
+        self.assertEqual(panel.data,{})
+        self.assertEqual(panel.buttons,{"close":(382,23)})
+        reader._ocr.return_value=reads("战斗","效率","战利品","","日志")
+        self.assertIsNone(read_report(frame,reader,close_only=True))
+        reader._ocr.return_value=reads(*_HEADER)
+        frame[19:28,378:387]=0
+        self.assertIsNone(read_report(frame,reader,close_only=True))
+
     def test_midnight_only_explicit_empty_notice_resets_log(self):
         frame = report_frame("logs")
         frame[98:-18, 17:388] = 233
