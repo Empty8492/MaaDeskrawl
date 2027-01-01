@@ -146,7 +146,8 @@ class BoardAPI:
         if not isinstance(rows,list) or not rows or not all(isinstance(row,list) for row in rows):
             return {'ok':False,'message':'没有可以导出的记录'}
         labels={'items':'物品账本','sales':'出售实绩','runs':'实战记录','trips':'回城汇总','loot':'双游收获',
-                'tbh':'TBH观测','preview':'出售预览','pickups':'进包通知','totals':'入包统计','automation':'双挂记录'}
+                'tbh':'TBH观测','preview':'出售预览','pickups':'进包通知','totals':'入包统计','automation':'助手执行记录',
+                'throne':'挂机王座战报'}
         if label not in labels:return {'ok':False,'message':'无法确认导出类型'}
         folder=self._dir/'exports'
         folder.mkdir(parents=True,exist_ok=True)
@@ -217,7 +218,7 @@ def open_board(*, readonly=False, hidden=False, on_start=None):
     api=BoardAPI(BASE/'runtime',readonly=readonly)
     appearance = api.preferences().get('appearance', 'system')
     url = f'{UI.resolve().as_uri()}#appearance={appearance}'
-    title='MaaDeskrawl  ·  双游戏看板'
+    title='MaaDeskrawl  ·  挂机看板'
     window=webview.create_window(title,url=url,js_api=api,width=1320,height=872,
                                  min_size=(710,520),background_color=_appearance_background(appearance),
                                  hidden=hidden,text_select=True)

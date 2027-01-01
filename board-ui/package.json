@@ -8,7 +8,7 @@
     "format": "prettier --write src/*.{ts,tsx,css} tests/*.mjs scripts/*.mjs vite.config.ts",
     "dev": "vite --host 127.0.0.1",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
-    "test:ui": "node tests/smoke.mjs && node tests/automation.smoke.mjs && node tests/loot.smoke.mjs && node tests/appearance.smoke.mjs"
+    "test:ui": "node tests/smoke.mjs && node tests/automation.smoke.mjs && node tests/loot.smoke.mjs && node tests/appearance.smoke.mjs && node tests/throne.smoke.mjs"
   },
   "dependencies": {
     "@daypicker/react": "10.0.3",

@@ -22,6 +22,10 @@ import {
 } from 'lucide-react'
 import {
   activity,
+  throneActivity,
+  throneBag,
+  throneDue,
+  type ThroneState,
   modeNames,
   elapsed,
   fmt,
@@ -32,6 +36,7 @@ import {
   type Data,
   type Item,
   type Command,
+  type Game,
   type Route,
 } from './model'
 import {
@@ -97,18 +102,18 @@ function Metric({
 }
 function GameCard({
   data,
-  tbh,
+  gameKey,
   go,
   ask,
   show,
 }: {
   data: Data
-  tbh?: boolean
+  gameKey: Game
   go: Go
   ask: AskControl
   show: Show
 }) {
-  const gameKey = tbh ? 'tbh' : 'deskrawl'
+  const tbh = gameKey === 'tbh'
   const loot = data.loot?.filter((row) => row.game === gameKey && includedLoot(row))
   const gains = loot ? lootStats(loot).quantity : undefined
   const controlPage = tbh ? 'taskbarhero' : 'deskrawl'
@@ -290,6 +295,98 @@ function GameCard({
           )}
         </div>
       )}
+    </article>
+  )
+}
+
+function ThroneCard({ data, state, go, ask }: { data: Data; state: ThroneState; go: Go; ask: AskControl }) {
+  const stats = data.automation?.throne?.book
+  const book = state.book
+  const target = throneActivity(state)
+  const action = state?.enabled ? (state.paused ? 'resume' : 'pause') : 'start'
+  const ActionIcon = action === 'pause' ? Pause : Play
+  const actionLabel = action === 'pause' ? '暂停' : action === 'resume' ? '继续' : '启动'
+  const bag = throneBag(state)
+  const last = book?.runs[0]
+  const due = throneDue(state)
+  const open = () => go({ page: 'throne' })
+  return (
+    <article className="game panel throne-card">
+      <GameBanner game="throne" />
+      <button type="button" className="game-hit" aria-label="打开挂机王座主页" onClick={open} />
+      <div className="game-description">
+        <div className="level">
+          <MapPin size={14} />
+          <span>{state?.level || '等待关卡识别'}</span>
+        </div>
+        <span className={'status ' + target.tone}>
+          <span className="dot" />
+          {target.title}
+        </span>
+        <Menu
+          label="挂机王座操作"
+          button={
+            <button className="game-more">
+              <Ellipsis size={18} />
+            </button>
+          }
+        >
+          <More.Item onSelect={open}>
+            <FileText size={16} />
+            查看战况与收获
+          </More.Item>
+          <More.Separator />
+          <More.Item disabled={data.readonly} onSelect={() => ask(`${action}-throne`)}>
+            <ActionIcon size={15} />
+            {actionLabel}挂机王座
+          </More.Item>
+          {state?.enabled && (
+            <More.Item disabled={data.readonly} className="destructive" onSelect={() => ask('stop-throne')}>
+              <Power size={15} />
+              停止挂机王座
+            </More.Item>
+          )}
+        </Menu>
+      </div>
+      <div className="game-metrics">
+        <Metric Icon={Trophy} label="通关次数" value={stats && !stats.error ? stats.wins : null} unit="次" />
+        <Metric Icon={Timer} label="平均用时" value={stats?.average_seconds ?? null} digits={1} unit="秒" />
+        <Metric Icon={Package} label="背包剩余" value={bag?.free ?? null} unit="格" />
+      </div>
+      <dl className="throne-card-readings">
+        <div>
+          <dt>最高通关</dt>
+          <dd>{book?.best_clear || '待识别'}</dd>
+        </div>
+        <div>
+          <dt>最近一场</dt>
+          <dd>{last ? `${last.level} · ${last.kind}${last.baseline ? ' · 历史' : ''}` : '待识别'}</dd>
+        </div>
+        <div>
+          <dt>待办</dt>
+          <dd>
+            {due ? (
+              <>
+                {state.next_kind} · <Countdown state={state} />
+              </>
+            ) : book?.pending ? (
+              `待核对 · ${book.pending.operation}`
+            ) : (
+              '暂无'
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>最后观测</dt>
+          <dd>
+            {state.last_frame_at ? (
+              <time dateTime={state.last_frame_at}>{moment(state.last_frame_at)}</time>
+            ) : (
+              '待识别'
+            )}
+          </dd>
+        </div>
+      </dl>
     </article>
   )
 }
@@ -567,13 +664,26 @@ function OverviewStrip({ data, go }: { data: Data; go: Go }) {
     </div>
   )
 }
-export default function Overview({ data, go, ask, show }: { data: Data; go: Go; ask: AskControl; show: Show }) {
+export default function Overview({
+  data,
+  liveThrone,
+  go,
+  ask,
+  show,
+}: {
+  data: Data
+  liveThrone?: ThroneState
+  go: Go
+  ask: AskControl
+  show: Show
+}) {
   return (
     <div className="overview">
       <OverviewControls data={data} go={go} ask={ask} />
-      <div className="games">
-        <GameCard data={data} go={go} ask={ask} show={show} />
-        <GameCard data={data} tbh go={go} ask={ask} show={show} />
+      <div className={'games' + (liveThrone ? ' games-three' : '')}>
+        <GameCard data={data} gameKey="deskrawl" go={go} ask={ask} show={show} />
+        <GameCard data={data} gameKey="tbh" go={go} ask={ask} show={show} />
+        {liveThrone && <ThroneCard data={data} state={liveThrone} go={go} ask={ask} />}
       </div>
       <div className="lower">
         <Revenue data={data} go={go} />

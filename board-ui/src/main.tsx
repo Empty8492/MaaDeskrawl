@@ -7,6 +7,7 @@ import {
   Activity,
   Flame,
   BowArrow,
+  Crown,
   ArrowUpRight,
   HardDrive,
   Layers,
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react'
 import {
   automationDefaults,
+  automationGameNames,
   bridge,
   defaults,
   deskrawlAutoChestDetail,
@@ -32,6 +34,7 @@ import {
   modeNames,
   tbhAutoCorrodeDetail,
   tbhStorageDetail,
+  throneModes,
   type AutomationCommand,
   type AutomationData,
   type AutomationSettings,
@@ -53,6 +56,7 @@ import Records from './Records'
 import { GameHub, type AskControl } from './Automation'
 import AutomationSettingsPage from './AutomationSettings'
 import LootLedger from './LootLedger'
+import ThroneHub from './ThroneHub'
 import { includedLoot, lootQuality } from './lootModel'
 import './style.css'
 import './loot.css'
@@ -63,6 +67,7 @@ const nav = {
   loot: Layers,
   deskrawl: Flame,
   taskbarhero: BowArrow,
+  throne: Crown,
   runs: Swords,
   items: Package,
   sales: Wallet,
@@ -105,25 +110,50 @@ function commandCopy(action: Command, saved: Partial<AutomationSettings>): [stri
   if (action in controls) return controls[action as keyof typeof controls]
   const settings = { ...automationDefaults, ...saved }
   const [verb, target] = (action as AutomationCommand).split('-')
-  const game = target === 'deskrawl' ? '桌面破坏神' : target === 'tbh' ? 'TBH' : '双挂'
+  const groupNames = { deskrawl: '桌面破坏神', tbh: 'TBH', throne: '挂机王座', both: '双挂', all: '三挂' }
+  const game = groupNames[target as keyof typeof groupNames]
   const name = { start: '启动', resume: '继续', pause: '暂停', stop: '停止' }[verb] + game
   if (verb === 'stop' || verb === 'pause') return [name, '停止向所选游戏发送输入。原生战斗仍可继续。']
   const detail: string[] = []
-  if (target !== 'tbh')
+  const includesDeskrawl = target === 'deskrawl' || target === 'both' || target === 'all'
+  const includesTbh = target === 'tbh' || target === 'both' || target === 'all'
+  if (includesDeskrawl)
     detail.push(modeNames[settings.deskrawl_mode] + ' · 每 ' + settings.deskrawl_minutes + ' 分钟拾取。')
-  if (target !== 'deskrawl')
-    detail.push(modeNames[settings.tbh_mode] + ' · 每 ' + settings.tbh_minutes + ' 分钟开箱。')
-  if (target !== 'tbh' && settings.deskrawl_mode === 'rift50')
+  if (includesTbh) detail.push(modeNames[settings.tbh_mode] + ' · 每 ' + settings.tbh_minutes + ' 分钟开箱。')
+  if (includesDeskrawl && settings.deskrawl_mode === 'rift50')
     detail.push('神话裂隙 50 每次通关结算消耗 3 个炼狱头骨。')
-  if (target !== 'tbh')
+  if (includesDeskrawl)
     detail.push(
       autoChestCopy(saved.deskrawl_auto_chests),
       '回城后一键出售全背包普通、优秀、稀有装备，含原有未锁定装备。确认普通角色传奇后批量分解，剩余物品存仓。',
     )
-  if (target !== 'deskrawl') {
+  if (includesTbh) {
     const autoCorrode = saved.tbh_auto_corrode
     if (typeof autoCorrode === 'boolean') detail.push(`TBH 自动腐蚀${autoCorrode ? '已开启' : '已关闭'}。`)
     detail.push(tbhStorageDetail(settings.tbh_free, autoCorrode))
+  }
+  if (target === 'throne' || target === 'all') {
+    detail.push('挂机王座 · ' + throneModes[settings.throne_mode] + '。')
+    if (settings.throne_mode === 'observe') {
+      detail.push('读取可见战场及面板，原生战斗照常进行。')
+    } else {
+      if (settings.throne_audit) detail.push(`每 ${settings.throne_minutes} 分钟核账一次。`)
+      if (settings.throne_eggs) detail.push('处理已成熟的蛋并补窝。')
+      if (settings.throne_collect) detail.push('核验原生收取后补收。')
+      if (settings.throne_mode === 'push' && settings.throne_skills) {
+        if (
+          settings.throne_skill_once > 0 &&
+          settings.throne_skill_daily > 0 &&
+          settings.throne_skill_allow.length
+        ) {
+          detail.push(
+            `技能升级需现场核验，单次上限 ${settings.throne_skill_once} 金币，每日上限 ${settings.throne_skill_daily} 金币，余额至少保留 ${settings.throne_gold_floor} 金币。`,
+          )
+        } else {
+          detail.push('技能升级需先保存有效预算并勾选允许的技能。')
+        }
+      }
+    }
   }
   return [name, detail.join('')]
 }
@@ -247,15 +277,16 @@ function SearchPanel({
           <Palette.Empty>没有找到匹配的页面或记录</Palette.Empty>
           <Palette.Group heading="页面">
             {(Object.keys(nav) as Page[])
+              .filter((p) => p !== 'throne' || !!data.automation?.throne)
               .filter((p) =>
-                (pages[p] + ' ' + p + ' ' + (p === 'home' ? '首页' : '')).toLowerCase().includes(q),
+                ((p === 'home' ? '三游戏总览 双游戏总览 首页' : pages[p]) + ' ' + p).toLowerCase().includes(q),
               )
               .map((p) => {
                 const I = nav[p]
                 return (
                   <Palette.Item key={p} value={p} onSelect={() => go({ page: p })}>
                     <I size={18} />
-                    {pages[p]}
+                    {p === 'home' && data.automation?.throne ? '三游戏总览' : pages[p]}
                     <ArrowUpRight size={16} />
                   </Palette.Item>
                 )
@@ -358,9 +389,14 @@ function Settings({
     </Modal>
   )
 }
-function Rules({ close, auto }: { close: () => void; auto: boolean }) {
+function Rules({ close, auto, throne }: { close: () => void; auto: boolean; throne: boolean }) {
   return (
-    <Modal title="运行规则" subtitle="桌面破坏神与 TBH 独立控制" close={close} wide>
+    <Modal
+      title="运行规则"
+      subtitle={throne ? '三款游戏独立控制' : '桌面破坏神与 TBH 独立控制'}
+      close={close}
+      wide
+    >
       <div className="rules">
         <section>
           <h3>01　商店出售</h3>
@@ -379,7 +415,7 @@ function Rules({ close, auto }: { close: () => void; auto: boolean }) {
         <section>
           <h3>04　焦点与观察</h3>
           <p>
-            两款游戏共用前台键鼠。挂机设置中可限制切窗范围。
+            已启用的游戏任务轮流使用前台键鼠。挂机设置中可限制切窗范围。
             {auto ? '旧版灰 4 助手仍按原设置在 TBH 定时开箱后尝试切回灰 4。' : ''}
           </p>
         </section>
@@ -393,6 +429,14 @@ function Rules({ close, auto }: { close: () => void; auto: boolean }) {
           <p>背包剩余空格为整理阈值或更少时触发。自动腐蚀默认关闭，可在「挂机设置」中修改。</p>
           <p>{tbhAutoCorrodeDetail}</p>
         </section>
+        {throne && (
+          <section>
+            <h3>挂机王座</h3>
+            <p>
+              由游戏自行推进主线和领取每关收获。观察模式只采集可见画面。托管和辅助开荒按单项开关运行，背包余量低时提醒。
+            </p>
+          </section>
+        )}
       </div>
     </Modal>
   )
@@ -490,6 +534,9 @@ function App() {
                 ...data.runs,
                 ...data.pickups,
                 ...(data.automation?.events || []),
+                ...(data.automation?.throne?.book?.runs || []),
+                ...(data.automation?.throne?.book?.loot || []),
+                ...(data.automation?.throne?.book?.actions || []),
               ].flatMap((r) => (r.when ? [r.when.slice(0, 10)] : [])),
             ),
           ]
@@ -514,7 +561,7 @@ function App() {
       .slice(0, 4)
       .reverse()
       .forEach((row) => {
-        const label = gameNames[row.game] + ' · ' + row.kind
+        const label = automationGameNames[row.game] + ' · ' + row.kind
         const publish = /提醒|仓满|暂停|需核对现场/.test(row.kind) ? toast.warning : toast.info
         publish(label, { description: row.detail, id: key(row) })
       })
@@ -588,7 +635,13 @@ function App() {
               <div className="nav-group">TBH</div>
               {navButton('taskbarhero')}
               {navButton('tbh')}
-              <div className="nav-group">双挂管理</div>
+              {data.automation?.throne && (
+                <>
+                  <div className="nav-group">挂机王座</div>
+                  {navButton('throne')}
+                </>
+              )}
+              <div className="nav-group">挂机管理</div>
               {navButton('automation')}
               {navButton('automation-settings')}
             </nav>
@@ -639,7 +692,7 @@ function App() {
                   >
                     <Hamburger size={19} />
                   </button>
-                  <h1>{pages[route.page]}</h1>
+                  <h1>{route.page === 'home' && data.automation?.throne ? '三游戏总览' : pages[route.page]}</h1>
                 </div>
                 <div className="tools">
                   <AppearanceSwitch
@@ -685,7 +738,7 @@ function App() {
                 </div>
               )}
               {route.page === 'home' ? (
-                <Overview data={selected} go={go} show={show} ask={ask} />
+                <Overview data={selected} liveThrone={data.automation?.throne} go={go} show={show} ask={ask} />
               ) : route.page === 'loot' ? (
                 <LootLedger
                   key={[route.nonce, span.from, span.to].join('-')}
@@ -701,6 +754,8 @@ function App() {
                   go={go}
                   ask={ask}
                 />
+              ) : route.page === 'throne' ? (
+                <ThroneHub data={data} records={selected.automation?.throne?.book} go={go} ask={ask} />
               ) : route.page === 'automation-settings' ? (
                 <AutomationSettingsPage data={data} onSaved={() => refresh(false, true)} />
               ) : (
@@ -726,7 +781,9 @@ function App() {
             />
           )}
           {dialog === 'settings' && <Settings close={close} prefs={prefs} change={change} />}
-          {dialog === 'rules' && <Rules close={close} auto={data.flags.auto_return} />}
+          {dialog === 'rules' && (
+            <Rules close={close} auto={data.flags.auto_return} throne={!!data.automation?.throne} />
+          )}
           {detail && <DetailDialog item={detail} close={() => show(undefined)} />}
           {action && (
             <Confirm

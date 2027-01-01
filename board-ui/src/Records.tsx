@@ -13,6 +13,8 @@ import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Download, S
 import { toast } from 'sonner'
 import {
   bridge,
+  automationGameNames,
+  automationModeNames,
   elapsed,
   fmt,
   gameNames,
@@ -169,8 +171,8 @@ const makeLayout = (view: Section, d: Data): Layout => {
       return {
         data: (d.automation?.events || []).map((row) => ({
           ...row,
-          gameName: gameNames[row.game] || row.game,
-          modeName: row.mode ? modeNames[row.mode] || row.mode : '待核',
+          gameName: automationGameNames[row.game] || row.game,
+          modeName: row.mode ? automationModeNames[row.mode] || row.mode : '待核',
           name: row.name ?? row.items?.join('、'),
         })),
         fields: [
@@ -185,7 +187,7 @@ const makeLayout = (view: Section, d: Data): Layout => {
           f('after', '操作后', undefined, true),
         ],
         filters: ['gameName', 'modeName', 'kind'],
-        note: '显示两个游戏的操作和回执。缺失的数量或材料变化标为待核。',
+        note: '各游戏的操作和回执。缺失的数量或材料变化标为待核。',
       }
     case 'tbh':
       return {
@@ -267,7 +269,13 @@ const sectionLabel = (s: Section) => (s === 'items' ? '物品明细' : s === 'sa
 export default function Records({ data, route, go, show }: { data: Data; route: Route; go: Go; show: Show }) {
   const view = route.section || route.page
   const [filter, setFilter] = useState<Record<string, string>>((): Record<string, string> =>
-    route.game ? { gameName: gameNames[route.game] } : route.filter ? { quality: route.filter } : {},
+    route.automationGame
+      ? { gameName: automationGameNames[route.automationGame] }
+      : route.game
+        ? { gameName: gameNames[route.game] }
+        : route.filter
+          ? { quality: route.filter }
+          : {},
   )
   const [term, setTerm] = useState(route.term || '')
   const [sort, setSort] = useState<SortingState>([])

@@ -37,5 +37,5 @@ class MonitorTests(TestCase):
     def test_fresh_clone_does_not_create_runtime(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp) / "empty"
-            self.assertEqual(report(root), ("桌破  未启动", "TBH  未启动"))
+            self.assertEqual(report(root), ("桌破  未启动", "TBH  未启动", "挂机王座  未启动"))
             self.assertFalse(root.exists())

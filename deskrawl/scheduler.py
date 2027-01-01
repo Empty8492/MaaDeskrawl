@@ -5,17 +5,19 @@ import time
 import threading
 import traceback
 import cv2
-from .automation import ROOT, GAMES, Journal, config, atomic, locked, read, stamp
+from .automation import ROOT, DUAL_GAMES, GAMES, Journal, config, atomic, locked, read, stamp
 from .device import Device, Blocked, USER, idle_seconds, save
 from . import focus
 from .focus import Lease, FocusUnavailable
 from .tbh_inventory import ScanDrift
 
-EXE = {"deskrawl":"Deskrawl","tbh":"TaskBarHero"}
+EXE = {"deskrawl":"Deskrawl","tbh":"TaskBarHero","throne":"AFKThrone"}
 
 
 def due_at(c, game, timer):
     """The cadence is anchored to actual completion, never catch up more than once."""
+    if game=="throne":
+        return None  # AFK Throne schedules game events through its worker.
     state=c[game]
     if not state["enabled"] or state["paused"]:return None
     settings=c["settings"]
@@ -35,8 +37,13 @@ def worker_for(game,dev,emit):
     if game=="deskrawl":
         from .rift_worker import DeskWorker
         return DeskWorker(dev,emit)
-    from .tbh_worker import TBHWorker
-    return TBHWorker(dev,emit)
+    if game=="tbh":
+        from .tbh_worker import TBHWorker
+        return TBHWorker(dev,emit)
+    if game=="throne":
+        from .throne_worker import ThroneWorker
+        return ThroneWorker(dev,emit)
+    raise ValueError(f"未知游戏 · {game}")
 
 
 class Stream(threading.Thread):
@@ -81,8 +88,7 @@ class Stream(threading.Thread):
         atomic(self.timerfile,self.timer)
 
     def reset(self,sign):
-        if self.worker and hasattr(self.worker,"close"):
-            self.worker.close()
+        self.close()
         self.dev=self.worker=None
         self.sign=sign
         self.state={}
@@ -92,6 +98,10 @@ class Stream(threading.Thread):
         self.error=""
         self.last_notice=None
         self.not_before=0
+
+    def close(self):
+        if self.worker and hasattr(self.worker,"close"):
+            self.worker.close()
 
     def scan(self,c):
         game=self.game
@@ -262,8 +272,7 @@ class Stream(threading.Thread):
                     self.request.clear()
                     self.done.set()
             self.request.wait(wait)
-        if self.worker and hasattr(self.worker,"close"):
-            self.worker.close()
+        self.close()
 
     def view(self,c):
         state=dict(self.state)
@@ -277,19 +286,133 @@ class Stream(threading.Thread):
             state["detail"]="已到期 · 等待空闲或前台权限" if self.pending else state.get("detail","")
         return state
 
+
+class ThroneStream(Stream):
+    """Observe AFK Throne without acquiring input. Only its opt-in jobs can request a lease."""
+
+    def __init__(self, runner):
+        super().__init__(runner, "throne")
+        self.mode = None
+        self.options = {}
+        self.rebind_at = 0
+
+    def close(self):
+        try:
+            super().close()
+        finally:
+            if self.dev is not None:
+                self.dev.close()
+
+    def reset(self, sign):
+        super().reset(sign)
+        self.rebind_at = 0
+        self.pending = False
+
+    def matches(self, settings):
+        if self.mode not in ("daily", "push") or self.mode != settings["throne_mode"]:
+            return False
+        if not self.options or any(settings[k] != value for k,value in self.options.items()):
+            return False
+        if any(settings[k] for k in ("throne_audit", "throne_eggs", "throne_collect")):
+            return True
+        return (self.mode=="push" and settings["throne_skills"] and settings["throne_skill_once"]>0
+                and settings["throne_skill_daily"]>0 and bool(settings["throne_skill_allow"]))
+
+    def scan(self, c):
+        entry = c["throne"]
+        settings = c["settings"]
+        sign = (entry["session"], entry.get("resume_token"))
+        mode = settings["throne_mode"]
+        if sign != self.sign or self.mode != mode:
+            self.reset(sign)
+        self.mode = mode
+        if not entry["enabled"] or entry["paused"]:
+            self.task = None
+            if self.dev is not None:
+                self.reset(sign)
+            return .25
+        if self.hold or time.monotonic() < self.rebind_at:
+            self.task = None
+            return .5
+        self.options = {key:value for key,value in settings.items() if key.startswith("throne_")}
+        try:
+            if self.dev is None:
+                from .throne_device import ThroneDevice
+                self.dev = ThroneDevice(control=mode != "observe", guard=self.runner.lease)
+            if self.worker is None:
+                self.worker = worker_for("throne", self.dev, self.emit)
+            self.worker.configure(settings, entry["session"])
+            self.worker.observe(self.dev.frame(), mode)
+        except Blocked as exc:
+            # Re-enumerate HWNDs on this capture thread after a missing, minimized or resized window.
+            self.close()
+            self.dev = self.worker = None
+            self.task = None
+            self.rebind_at = time.monotonic() + 3
+            self.error = str(exc)
+            self.state.update(phase="等待有效画面", mode=mode, next_at=None, next_kind=None, frame_stale=True)
+            self.notice(self.error)
+            return .5
+        self.scan_count += 1
+        self.error = ""
+        self.state = dict(self.worker.state)
+        self.hold = bool(self.state.get("hold"))
+        if self.hold:
+            self.notice(self.state.get("detail") or "王座操作结果待核")
+        if not self.matches(settings) or self.hold or time.monotonic() < self.not_before or not self.worker.priority():
+            self.task = None
+        else:
+            # Preserve FIFO order while a due check waits for user idle or a higher-priority game.
+            self.task = self.task or (1, self.state.get("next_at") or time.time())
+        return .65
+
+    def act(self):
+        scheduled = self.task
+        self.task = None
+        if (not scheduled or self.mode == "observe" or self.worker is None or
+                not self.worker.priority() or not self.runner.allowed(self.dev)):
+            return
+        self.runner.lease.take(self.dev)
+        self.runner.journal.record("throne", "前台核验", "取得王座任务输入权限", mode=self.mode)
+        self.worker.act(False)
+        self.state = dict(self.worker.state)
+        self.failed = 0
+        self.error = ""
+        self.last_notice = None
+        self.not_before = time.monotonic() + .6
+
+    def after_blocked(self, reason):
+        self.hold = True
+        self.error = reason
+
+    def view(self, c):
+        state = dict(self.state)
+        wanted = c["throne"]
+        state.update(scans=self.scan_count, hold=self.hold, updated_at=stamp())
+        if not wanted["enabled"] or wanted["paused"] or self.hold or c["settings"]["throne_mode"]=="observe":
+            state.update(next_at=None, next_kind=None)
+        if self.error:
+            state["detail"] = self.error
+        return state
+
+
 class Scheduler:
-    def __init__(self):
+    def __init__(self, ensure_observer=None):
         self.shutdown=threading.Event()
         self.interrupt=threading.Event()
         self.journal=Journal(ROOT)
         self.lease=Lease(self.allowed,release_allowed=self.release_allowed)
         self.system_wait=set()
         self.system_check_at=0
-        self.streams={g:Stream(self,g) for g in GAMES}
+        self.streams={g:Stream(self,g) for g in DUAL_GAMES}
+        self.streams["throne"]=ThroneStream(self)
+        self.ensure_observer=ensure_observer
+        self.dual_observing=False
         self.active=None
         self.opened=False
         self.started=stamp()
         self.dispatched=None
+        self.throne_dispatch=None
         self.wait_until=0
         self.cycle=set()
         self.batch_since=0
@@ -300,6 +423,12 @@ class Scheduler:
     @staticmethod
     def input_policy(settings):
         return settings['focus'],settings['idle_seconds']
+
+    @staticmethod
+    def throne_intent(c):
+        entry=c["throne"]
+        return (entry["session"], entry.get("resume_token"),
+                {key:value for key,value in c["settings"].items() if key.startswith("throne_")})
 
     def release_allowed(self):
         """Do not steal focus back after a stop, pause, or change of session."""
@@ -316,7 +445,8 @@ class Scheduler:
                 stream=self.streams[name]
                 if (not entry['enabled'] or entry['paused']
                         or stream.sign!=(entry['session'],entry.get('resume_token'))
-                        or c['settings'][name+'_mode']!=stream.mode):
+                        or c['settings'][name+'_mode']!=stream.mode
+                        or (name=="throne" and self.throne_dispatch!=self.throne_intent(c))):
                     return False
             return True
         except (ValueError,OSError):
@@ -333,6 +463,8 @@ class Scheduler:
             c=config(ROOT)
             e=c[s.game]
             if self.batch_policy!=self.input_policy(c["settings"]):return False
+            if s.game=="throne" and (not s.matches(c["settings"]) or self.throne_dispatch!=self.throne_intent(c)):
+                return False
             return (e['enabled'] and not e['paused'] and e["session"]==s.sign[0] and
                     e.get("resume_token")==s.sign[1] and c["settings"][s.game+"_mode"]==s.mode)
         except (ValueError,OSError):
@@ -358,6 +490,7 @@ class Scheduler:
         self.active=None
         self.opened=False
         self.previous=None
+        self.throne_dispatch=None
         self.cycle.clear()
         self.batch_policy=None
         self.released=time.monotonic()
@@ -400,7 +533,8 @@ class Scheduler:
         settings=c["settings"]
         tasks={g:s.task for g,s in self.streams.items()
                if s.task and c[g]["enabled"] and not c[g]["paused"] and not s.hold and
-               (g not in self.cycle or s.task[0]>1)}
+               (g not in self.cycle or s.task[0]>1)
+               and (g!="throne" or s.matches(settings))}
         if self.wait_for_system_dialog(tasks,now):return
         name=choose(tasks,self.previous)
         if not name:
@@ -409,12 +543,17 @@ class Scheduler:
         if now<self.wait_until:return
         if not self.opened:
             if self.lease.idle_for()<settings['idle_seconds']:return
-            handles=[s.dev.hwnd for s in self.streams.values() if s.dev]
+            handles=[dev.hwnd for s in self.streams.values() if (dev:=s.dev) is not None]
             if settings['focus']=='games':
                 # Include the other game's window even if only one assistant is running.
-                for title in EXE.values():
-                    hwnd=USER.FindWindowW("UnityWndClass",title)
+                for game in DUAL_GAMES:
+                    hwnd=USER.FindWindowW("UnityWndClass",EXE[game])
                     if hwnd:handles.append(hwnd)
+                from .throne_device import throne_handles
+                try:
+                    handles.extend(throne_handles())
+                except (OSError, Blocked):
+                    pass  # The other eligible game windows can still authorize this batch.
             try:self.lease.begin(handles,settings)
             except Blocked:
                 self.wait_until=now+.6
@@ -423,6 +562,8 @@ class Scheduler:
             self.batch_policy=self.input_policy(settings)
             self.opened=True
         s=self.active=self.streams[name]
+        if name=="throne":
+            self.throne_dispatch=self.throne_intent(c)
         s.done.clear()
         s.request.set()
 
@@ -436,11 +577,17 @@ class Scheduler:
                 if USER.GetAsyncKeyState(0x7B)&0x8001 or self.interrupt.is_set():
                     with locked(ROOT):
                         c=config(ROOT)
+                        affected=[g for g in GAMES if c[g]["enabled"]]
                         for g in GAMES:c[g].update(enabled=False,paused=False)
                         atomic(ROOT/"config.json",c)
-                    self.journal.record("deskrawl","紧急停止","F12 已停止所有输入")
+                    for game in affected:
+                        self.journal.record(game,"紧急停止","F12 已停止所有输入")
                     break
                 c=config(ROOT)
+                dual_enabled=any(c[g]["enabled"] for g in DUAL_GAMES)
+                if dual_enabled and not self.dual_observing and self.ensure_observer:
+                    self.ensure_observer()
+                self.dual_observing=dual_enabled
                 if not any(c[g]['enabled'] for g in GAMES):
                     if not self.active or self.active.done.is_set():break
                 if time.monotonic()-last>=.8:
@@ -463,8 +610,7 @@ def main():
     cv2.setNumThreads(1)
     lease=lock()
     try:
-        if not observer.running():observer.launch()
-        Scheduler().loop()
+        Scheduler(ensure_observer=observer.launch).loop()
     finally:
         lease.close()
 

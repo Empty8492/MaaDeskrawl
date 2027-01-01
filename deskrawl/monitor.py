@@ -1,4 +1,4 @@
-"""Local, read-only view of the two automation workers."""
+"""Local, read-only view of the game workers."""
 import argparse
 from datetime import datetime
 import time
@@ -6,7 +6,7 @@ import time
 from . import automation
 
 
-NAMES = {"deskrawl": "桌破", "tbh": "TBH"}
+NAMES = {"deskrawl": "桌破", "tbh": "TBH", "throne": "挂机王座"}
 
 
 def describe(game, cfg, state, live, now, idle):
@@ -30,6 +30,8 @@ def describe(game, cfg, state, live, now, idle):
     if current.get("passive"):
         return "仅原生战斗 · " + (detail or "已停收")
     fields = [current.get("level"), current.get("phase")]
+    if game=="throne" and automation.throne_frame_stale(current, now):
+        fields.append("画面待重新核验")
     if current.get("bag_used") is not None:
         fields.append(f"背包 {current['bag_used']}/{current.get('capacity') or '?'}")
     due = current.get("next_at")
@@ -46,7 +48,8 @@ def describe(game, cfg, state, live, now, idle):
         else:
             fields.append("已到期，等待调度")
     elif due:
-        fields.append("下次收取 " + time.strftime("%H:%M:%S", time.localtime(due)))
+        label=(current.get("next_kind") or "检查") if game=="throne" else "收取"
+        fields.append("下次" + label + " " + time.strftime("%H:%M:%S", time.localtime(due)))
     if detail and not (due and due <= now and "等待空闲" in detail):
         fields.append(detail)
     return " · ".join(filter(None, fields)) or "正在读取状态"

@@ -1,0 +1,321 @@
+"""Short, foreground-only jobs. No direct clicks outside the scheduler's lease."""
+from __future__ import annotations
+
+import time
+
+from .device import Blocked, USER, save
+
+
+class Jobs:
+    def __init__(self, worker):
+        self.w, self.dev = worker, worker.dev
+        self.created = []
+        self.root = self.dev.root.hwnd
+        self.started = time.monotonic()
+        self.last = None
+        self.receipt = None
+
+    def perform(self, job):
+        fn = {"核账": self.audit, "战报": self.report, "育蛋": self.eggs, "补窝": self.eggs,
+              "补收": self.collect, "开荒": self.heroes}[job]
+        if not self.dev.control or self.w.mode == "observe" or self.dev.refresh():
+            return
+        self.dev._permission()
+        seen = self.w.vision.read(self.dev.frame())
+        if not seen or not seen.level or seen.level != self.w.state.get("level"):
+            raise Blocked("王座关卡切换中")
+        try:
+            fn()
+        finally:
+            if self.receipt:
+                self.w.ledger.note_action(self.receipt, "未能完成双帧确认，禁止重发")
+            if not self.dev.guard.interrupted and not self.receipt:
+                try:
+                    self._cleanup()
+                except Blocked:
+                    self.w.emit("提醒","面板未完全收起，停止操作并保留现场")
+                    raise
+
+    def _sample(self, h, frame, expected=None):
+        panel = self.w._identify(frame)
+        if panel is None or (expected and panel.kind != expected):
+            return None
+        return panel
+
+    def _evidence(self, label, frame):
+        # Client-only images. Retain a bounded ring of local calibration evidence.
+        folder = self.w.folder/"throne"/"evidence"
+        if label not in ("items","bank","butler","heroes","pets","report","map"):
+            return
+        save(folder/(label+"-latest.png"),frame)
+
+    def _read(self, h, kind, *, until=None, test=None, stable=()):
+        end = until or time.monotonic()+4
+        prior = None
+        frame = None
+        while True:
+            if not self.dev.guard.quiet():
+                self.dev.guard.interrupted = True
+                raise Blocked("人工接管，已停止面板操作")
+            panels = self.dev.refresh()
+            if h in panels:
+                if set(panels) != {key for key, _ in self.created}:
+                    raise Blocked("出现其他面板，停止王座操作")
+                frame = self.dev._view(h).frame()
+                panel = self._sample(h,frame,kind)
+                if panel and (not test or test(panel)):
+                    signature = (panel.kind,panel.page,panel.scale,panel.buttons,
+                                 tuple(panel.data.get(k) for k in stable))
+                    if signature == prior:
+                        self._evidence(kind, frame)
+                        self.last = panel
+                        return panel
+                    prior = signature
+                else:
+                    prior = None
+            if time.monotonic() >= end:
+                if frame is not None:
+                    self._evidence(kind,frame)
+                raise Blocked(kind+" 未取得稳定面板证据")
+            time.sleep(.14)
+
+    def _new(self, kind):
+        old = {h for h,_ in self.created}
+        until = time.monotonic()+3
+        while time.monotonic() < until:
+            known = self.dev.refresh()
+            fresh = set(known)-old
+            if old.issubset(known) and len(fresh)==1:
+                h, = fresh
+                if USER.GetForegroundWindow() == h:
+                    self.dev.adopt({h})
+                    self.created.append((h,kind))
+                    return h
+            if not self.dev.guard.quiet():
+                self.dev.guard.interrupted = True
+                raise Blocked("人工接管，放弃切换")
+            time.sleep(.10)
+        raise Blocked("未取得唯一新面板，保留现场")
+
+    def _show(self, key, kind):
+        if self.dev.refresh() or self.dev.hwnd != self.root:
+            raise Blocked("检测到原有面板，未发送快捷键")
+        self.dev.key(key)
+        return self._new(kind)
+
+    def _click(self, p, button, *, fields=(), intent=None):
+        if button not in p.buttons or not self.created:
+            raise Blocked("未确认操作按钮")
+        h, kind = self.created[-1]
+        def verify(frame):
+            f = self._sample(h,frame,kind)
+            return (f is not None and f.page==p.page and button in f.buttons
+                    and f.point(button)==p.point(button)
+                    and all(f.data.get(k)==p.data.get(k) for k in fields))
+        def begin():
+            if not intent:
+                return
+            op, target, before, cost = intent
+            limit = self.w.cfg["throne_skill_daily"] if op == "技能升级" else None
+            self.receipt = self.w.ledger.begin_action(op,before,target,cost,daily_limit=limit)
+            if not self.receipt:
+                raise Blocked("已有待核操作或已达每日预算")
+        self.dev.click(h,p.point(button),verify,on_send=begin if intent else None)
+        time.sleep(.32)
+
+    def _confirm(self, after, message, *, loot=()):
+        if not self.receipt:
+            raise Blocked("缺少王座操作凭据")
+        row = self.w.ledger.finish_action(self.receipt,after,detail=message,loot=loot)
+        self.receipt = None
+        self.w.emit(row["operation"],message,operation_id=row["id"])
+
+    def _close(self):
+        h, kind = self.created[-1]
+        p = self._read(h,kind)
+        self._click(p,"close")
+        prior = self.created[-2][0] if len(self.created)>1 else self.root
+        until = time.monotonic()+2
+        while time.monotonic()<until:
+            if h not in self.dev.refresh() and USER.GetForegroundWindow()==prior:
+                self.dev.adopt({prior})
+                self.created.pop()
+                return
+            time.sleep(.10)
+        raise Blocked("王座面板关闭后前台未确认")
+
+    def _cleanup(self):
+        while self.created:
+            h, kind = self.created[-1]
+            if (self.dev.guard.interrupted or USER.GetForegroundWindow()!=h or
+                    set(self.dev.refresh())!={k for k,_ in self.created}):
+                return
+            self._close()
+
+    def audit(self):
+        h = self._show("I","items")
+        p = self._read(h,"items",stable=("bag_used","capacity"))
+        self.w.accept(p)
+        if p.page == "materials" and "equipment" in p.buttons:
+            self._click(p,"equipment")
+            p = self._read(h,"items",test=lambda q:q.page=="equipment",stable=("bag_used","capacity"))
+            self.w.accept(p)
+        if "bag_used" not in p.data or "butler" not in p.buttons:
+            raise Blocked("仅保留已读背包，管家入口待复核")
+        self._click(p,"butler")
+        b = self._new("butler")
+        q = self._read(b,"butler")
+        if "protect" in q.buttons:
+            self._click(q,"protect")
+            q = self._read(b,"butler",test=lambda x:x.page in ("settings","history"))
+        original = q.page
+        if q.page=="history":
+            self._click(q,"settings")
+        settings = self._read(b,"butler",test=lambda x:x.page=="settings",
+                              stable=("auto_collect","protect_trade","each_stage"))
+        self.w.accept(settings)
+        self._click(settings,"history")
+        log = self._read(b,"butler",test=lambda x:x.page=="history",stable=("collected_total",))
+        self.w.accept(log)
+        if original=="settings":
+            self._click(log,"settings")
+        self.w.emit("核账",f"装备包 {p.data['bag_used']}/{p.data['capacity']} · 管家累计收取 {log.data['collected_total']} 件")
+
+    def report(self):
+        h = self._show("D","report")
+        p = self._read(h,"report",stable=("logs",))
+        self.w.accept(p)
+        if p.page!="logs" and "logs" in p.buttons:
+            self._click(p,"logs")
+            q = self._read(h,"report",test=lambda x:x.page=="logs",stable=("logs",))
+            self.w.accept(q)
+            if p.page in ("battle","loot") and p.page in q.buttons:
+                self._click(q,p.page)
+
+    def eggs(self):
+        # One egg, its receipt and the associated registration are one transaction.
+        frame = self.dev.frame()
+        from .throne_panels import pet_icon
+        point = pet_icon(frame)
+        if not point or self.dev.refresh():
+            raise Blocked("未确认育蛋入口")
+        self.dev.click(self.root,point,lambda a:pet_icon(a)==point and not self.dev.refresh())
+        h = self._new("pets")
+        p = self._read(h,"pets")
+        if p.page!="nursery" and "nursery" in p.buttons:
+            self._click(p,"nursery")
+        p = self._nursery(h)
+        nests = p.data["nests"]
+        if "可破壳" in nests:
+            index = nests.index("可破壳")
+            self._click(p,"hatch"+str(index),fields=("nests","waiting"),
+                        intent=("破壳",str(index+1),dict(nests=nests,waiting=p.data["waiting"]),0))
+            result = self._read(h,"pets",until=time.monotonic()+9,
+                                test=lambda x:x.page=="result" and "register" in x.buttons,
+                                stable=("pet","quality","new"))
+            self._click(result,"register",fields=("pet","quality","new"))
+            end = self._nursery(h)
+            if end.data["nests"][index]!="空窝":
+                raise Blocked("尚未确认指定蛋窝清空")
+            pet = result.data
+            self._confirm(dict(**pet,nest=index+1,empty=True),"已收录"+pet["quality"]+"宠物「"+pet["pet"]+"」",
+                          loot=[dict(name=pet["pet"],quality=pet["quality"],kind="孵化",
+                                     new=pet.get("new"),count=1,unit="只")])
+            p = end
+        if "refill" in p.buttons:
+            before = p.data
+            empty = before["nests"].count("空窝")
+            count = min(empty,before["waiting"])
+            self._click(p,"refill",fields=("waiting","nests"),
+                        intent=("补窝","育蛋棚",dict(nests=before["nests"],waiting=before["waiting"]),0))
+            p = self._nursery(h)
+            if (p.data["waiting"]!=before["waiting"]-count or
+                    p.data["nests"].count("空窝")!=empty-count or
+                    any(b=="空窝" and a!="空窝" and "蛋" not in a and not a.startswith("孵化中")
+                        for b,a in zip(before["nests"],p.data["nests"]))):
+                raise Blocked("补窝后库存和计时未能匹配")
+            self._confirm(p.data,f"已补入 {count} 枚蛋")
+        if "可破壳" in p.data["nests"]:
+            self.w._due["育蛋"] = time.time()+8
+        elif p.data["timers"]:
+            self.w._due["育蛋"] = time.time()+max(8,min(p.data["timers"])+2)
+        self.w._details(checked_育蛋={"session":self.w.session,"next":self.w._due["育蛋"]})
+
+    def _nursery(self,h):
+        p = self._read(h,"pets",test=lambda x:x.page=="nursery" and "待核" not in x.data["nests"],
+                       stable=("waiting",))
+        self.w.accept(p)
+        return p
+
+    def heroes(self):
+        h = self._show("H","heroes")
+        p = self._read(h,"heroes",stable=("hero","skills"))
+        self.w.accept(p)
+        if p.page!="skills":
+            raise Blocked("英雄页不是技能页，保持当前选择")
+        if not self.w.skill_enabled():
+            return
+        cfg = self.w.cfg
+        allowed = cfg["throne_skill_allow"]
+        hero = p.data['hero']
+        keys = [k for k in allowed if k in p.data["skills"] and "skill/"+k in p.buttons]
+        if not keys:
+            return
+        key = keys[0]
+        before = p.data["skills"][key]
+        price, gold = before["price"], p.data.get("gold")
+        if not price or price>cfg["throne_skill_once"] or gold is None or gold-price<cfg["throne_gold_floor"]:
+            return
+        self._click(p,"skill/"+key,fields=("hero","skills","gold"),
+                    intent=("技能升级",key,dict(hero=hero,gold=gold,**before),price))
+        q = self._read(h,"heroes",test=lambda x:x.data.get("hero")==hero,stable=("skills","gold"))
+        other = q.data.get("skills",{}).get(key,{})
+        if other.get("level")!=before["level"]+1 or q.data.get("gold")!=gold-price:
+            raise Blocked("技能级别或金币变化待核，停止后续消费")
+        self._confirm(dict(level=other["level"],gold=q.data["gold"],actual_cost=price),
+                      f"{key} 已升至 {other['level']} 级，消耗 {price} 金币")
+        self.w.accept(q)
+
+    def collect(self):
+        # Never infer a missed collection from a follower count alone.
+        w = self.w
+        if not w.can_collect():
+            return
+        h = self._show("I","items")
+        p = self._read(h,"items",stable=("bag_used","capacity","carried"))
+        carried = p.data.get("carried")
+        if not carried or "collect" not in p.buttons or "bag_used" not in p.data:
+            return
+        if (not w.can_collect() or w.state.get("follower")!=carried or
+                p.data["capacity"]-p.data["bag_used"]<carried or
+                any(time.time()-_age(w,k)>60 for k in ("protect_trade","auto_collect","each_stage",
+                                                       "protected_count","collected_total"))):
+            return
+        seen = w.vision.read(self.dev.frame())
+        if not seen or seen.follower != carried:
+            return
+        self._click(p,"collect",fields=("bag_used","capacity","carried"),
+                    intent=("补收","跟班",dict(bag_used=p.data["bag_used"],carried=carried,
+                                               total=w._detail["collected_total"]),0))
+        q = self._read(h,"items",test=lambda x:x.data.get("bag_used")==p.data["bag_used"]+carried,
+                       stable=("bag_used","capacity"))
+        seen = w.vision.read(self.dev.frame())
+        if not seen or seen.follower!=0 or "butler" not in q.buttons:
+            raise Blocked("补收后跟班数量待核")
+        self._click(q,"butler")
+        b = self._new("butler")
+        m = self._read(b,"butler")
+        if m.page=="settings":
+            self._click(m,"history")
+        log = self._read(b,"butler",test=lambda x:x.page=="history",stable=("collected_total",))
+        if log.data.get("collected_total")!=w._detail["collected_total"]+carried:
+            raise Blocked("管家收取日志与跟班、背包变化不一致")
+        self._confirm(dict(bag_used=q.data["bag_used"],carried=0,total=log.data["collected_total"]),
+                      f"已核实补收 {carried} 件")
+        w.accept(q)
+        w.accept(log)
+
+
+def _age(worker,key):
+    from .throne_worker import _instant
+    return _instant(worker._times.get(key))

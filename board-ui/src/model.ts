@@ -3,6 +3,7 @@ export type Page =
   | 'home'
   | 'deskrawl'
   | 'taskbarhero'
+  | 'throne'
   | 'automation'
   | 'automation-settings'
   | 'runs'
@@ -32,6 +33,7 @@ export const pages: Record<Page, string> = {
   home: '双游戏总览',
   deskrawl: '桌面破坏神',
   taskbarhero: 'Task Bar Hero',
+  throne: '挂机王座',
   automation: '执行记录',
   'automation-settings': '挂机设置',
   items: '物品账本',
@@ -136,9 +138,11 @@ export type WindowState = State & {
   sale_gold?: number
 }
 export type Game = 'deskrawl' | 'tbh'
+export type AutomationGame = Game | 'throne'
 export type DeskrawlMode = 'gray4' | 'rift50'
 export type TBHMode = 'plague20' | 'torment39'
 export type Mode = DeskrawlMode | TBHMode
+export type ThroneMode = 'observe' | 'daily' | 'push'
 export type MarketQuote = {
   state: 'priced' | 'pending' | 'unmatched' | 'unlisted' | 'error' | 'unknown' | 'stale' | 'excluded'
   label: string
@@ -178,6 +182,25 @@ export const modeNames: Record<Mode, string> = {
   torment39: '折磨 · 3-9',
 }
 export const gameNames: Record<Game, string> = { deskrawl: '桌面破坏神', tbh: 'Task Bar Hero' }
+export const automationGameNames: Record<AutomationGame, string> = { ...gameNames, throne: '挂机王座' }
+export const throneModes: Record<ThroneMode, string> = {
+  observe: '只看战况',
+  daily: '托管日常',
+  push: '辅助开荒',
+}
+export const automationModeNames = { ...modeNames, ...throneModes }
+export const throneSkills = [
+  '狂战士/旋风斧',
+  '狂战士/战吼',
+  '圣光祭司/圣光束缚',
+  '圣光祭司/圣光鼓舞',
+  '赤焰法师/龙破炎波',
+  '赤焰法师/炽光击阵',
+  '冰霜法师/冰霜新星',
+  '冰霜法师/寒冰牢笼',
+  '暗夜游侠/穿刺重箭',
+  '暗夜游侠/疾风连射',
+] as const
 export type AutomationSettings = {
   deskrawl_minutes: number
   deskrawl_auto_chests: boolean
@@ -191,6 +214,17 @@ export type AutomationSettings = {
   notify: boolean
   deskrawl_mode: DeskrawlMode
   tbh_mode: TBHMode
+  throne_mode: ThroneMode
+  throne_minutes: number
+  throne_free: number
+  throne_audit: boolean
+  throne_eggs: boolean
+  throne_collect: boolean
+  throne_skills: boolean
+  throne_skill_once: number
+  throne_skill_daily: number
+  throne_gold_floor: number
+  throne_skill_allow: string[]
 }
 export const automationDefaults: AutomationSettings = {
   deskrawl_minutes: 10,
@@ -205,6 +239,17 @@ export const automationDefaults: AutomationSettings = {
   notify: true,
   deskrawl_mode: 'rift50',
   tbh_mode: 'plague20',
+  throne_mode: 'observe',
+  throne_minutes: 10,
+  throne_free: 10,
+  throne_audit: false,
+  throne_eggs: false,
+  throne_collect: false,
+  throne_skills: false,
+  throne_skill_once: 0,
+  throne_skill_daily: 0,
+  throne_gold_floor: 0,
+  throne_skill_allow: [],
 }
 export const deskrawlAutoChestDetail =
   '灰 4 和裂隙 50 只开本趟新增的普通、银色、黄金（金色）免费宝箱。只标最少件数时跳过。关闭后仍拾取并原样存仓。神话宝箱始终原样入库。'
@@ -245,10 +290,10 @@ export type AutomationState = State & {
   chest_job?: WarehouseChestJob
 }
 export type AutomationEvent = Timed & {
-  game: Game
+  game: AutomationGame
   kind: string
   detail: string
-  mode?: Mode
+  mode?: Mode | ThroneMode
   name?: string
   count?: number
   gain?: number
@@ -257,10 +302,105 @@ export type AutomationEvent = Timed & {
   items?: string[]
   duration?: number
 }
+export type ThroneDeath = { hero?: string; skill?: string; damage?: number }
+export type ThroneRun = Timed & {
+  id: number
+  time?: string
+  level: string
+  kind: '通关' | '战败'
+  seconds?: number | null
+  gold?: number | null
+  baseline?: boolean
+  source?: string
+  first_death?: ThroneDeath | null
+  deaths?: ThroneDeath[]
+}
+export type ThroneLoot = Timed & {
+  id: number
+  time?: string
+  name: string
+  kind: string
+  quality?: string
+  item_level?: number
+  count: number | null
+  source: string
+  verified?: boolean
+  baseline?: boolean
+  confirmed_in_bag?: boolean
+}
+export type ThroneAction = Timed & {
+  id: string
+  operation: string
+  target?: string
+  detail?: string
+  outcome: 'pending' | 'confirmed' | 'review' | 'cancelled'
+  cost?: number
+}
+type ThroneDetails = {
+  material_used?: number
+  material_capacity?: number
+  follower?: number
+  follower_capacity?: number
+  bank_used?: number
+  bank_capacity?: number
+  gold?: number
+  keys?: number
+  eggs?: string
+  eggs_at?: string
+  auto_collect?: boolean
+  protect_trade?: boolean
+  each_stage?: boolean
+  collected_total?: number
+  last_audit_at?: string
+  heroes?: string[]
+  combat?: string[]
+  advice?: string
+}
+export type ThroneBook = {
+  wins: number
+  losses: number
+  baseline_wins?: number
+  baseline_losses?: number
+  average_seconds: number | null
+  best_clear: string | null
+  best_seen?: string | null
+  last_result_at?: string | null
+  error?: string
+  stall?: {
+    level: string
+    count: number
+    first_death?: ThroneDeath | null
+    recent?: { time?: string; seconds?: number | null; first_death?: ThroneDeath | null }[]
+  } | null
+  runs: ThroneRun[]
+  loot: ThroneLoot[]
+  actions: ThroneAction[]
+  pending?: ThroneAction | null
+  observations?: { [Key in keyof ThroneDetails]?: { value: NonNullable<ThroneDetails[Key]>; when: string } }
+  inventory?: {
+    bag_used?: number
+    capacity?: number
+    equipment_counts?: Record<string, number>
+    materials?: Record<string, number>
+    field_times?: Record<string, string>
+    when?: string
+  }
+}
+export type ThroneState = Omit<AutomationState, 'mode' | 'level'> &
+  ThroneDetails & {
+    mode?: ThroneMode
+    level?: string
+    last_frame_at?: string
+    last_result_at?: string
+    frame_stale?: boolean
+    next_kind?: string
+    book?: ThroneBook
+  }
 export type AutomationData = {
   settings: Partial<AutomationSettings>
   deskrawl: AutomationState
   tbh: AutomationState
+  throne?: ThroneState
   events: AutomationEvent[]
 }
 export type MarketUpdate = {
@@ -313,6 +453,7 @@ export type Route = {
   term?: string
   filter?: string
   game?: Game
+  automationGame?: AutomationGame
   nonce?: number
 }
 export const DASH = '—'
@@ -348,10 +489,80 @@ export function sum(rows: (number | null | undefined)[]) {
   const values = rows.filter((x): x is number => typeof x === 'number' && Number.isFinite(x))
   return values.length ? values.reduce((x, y) => x + y, 0) : null
 }
+export function throneDuration(seconds?: number | null) {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return DASH
+  const centiseconds = Math.round(seconds * 100)
+  const minutes = Math.floor(centiseconds / 6000)
+  return minutes > 0
+    ? `${minutes}:${((centiseconds % 6000) / 100).toFixed(2).padStart(5, '0')}`
+    : `${(centiseconds / 100).toFixed(2)} 秒`
+}
+
+export function throneBag(state?: ThroneState) {
+  const ratios = [
+    { used: state?.bag_used, capacity: state?.capacity, when: state?.book?.inventory?.field_times?.bag_used },
+    {
+      used: state?.book?.inventory?.bag_used,
+      capacity: state?.book?.inventory?.capacity,
+      when: state?.book?.inventory?.field_times?.bag_used ?? state?.book?.inventory?.when,
+    },
+  ]
+  for (const { used, capacity, when } of ratios) {
+    if (
+      used != null &&
+      capacity != null &&
+      Number.isInteger(used) &&
+      Number.isInteger(capacity) &&
+      used >= 0 &&
+      capacity > 0 &&
+      used <= capacity
+    ) {
+      return { used, capacity, free: capacity - used, when }
+    }
+  }
+}
+
+export function throneReading<Key extends keyof ThroneDetails>(state: ThroneState | undefined, key: Key) {
+  return state?.[key] ?? state?.book?.observations?.[key]?.value
+}
+
+export function throneDue(state?: ThroneState) {
+  return Boolean(
+    state?.enabled &&
+    !state.paused &&
+    !state.hold &&
+    !state.stale &&
+    !state.frame_stale &&
+    state.last_frame_at &&
+    (state.mode === 'daily' || state.mode === 'push') &&
+    state.next_kind &&
+    Number.isFinite(state.next_at) &&
+    Number(state.next_at) > 0,
+  )
+}
+
+export function throneAverage(runs: ThroneRun[]) {
+  const times = runs.flatMap((run) =>
+    run.kind === '通关' &&
+    !run.baseline &&
+    typeof run.seconds === 'number' &&
+    Number.isFinite(run.seconds) &&
+    run.seconds > 0
+      ? [run.seconds]
+      : [],
+  )
+  const total = sum(times)
+  return total == null ? null : Math.round((total / times.length) * 100) / 100
+}
+
 export function filtered(data: Data, span: DateSpan) {
   if (!span.from && !span.to) return data
   const keep = (r: Timed) =>
     !!r.when && (!span.from || r.when.slice(0, 10) >= span.from) && (!span.to || r.when.slice(0, 10) <= span.to)
+  const throne = data.automation?.throne
+  const book = throne?.book
+  const throneRuns = book?.runs.filter(keep) || []
+  const clears = throneRuns.filter((r) => r.kind === '通关' && !r.baseline)
   return {
     ...data,
     items: data.items.filter(keep),
@@ -362,7 +573,26 @@ export function filtered(data: Data, span: DateSpan) {
     trips: data.trips.filter(keep),
     pickups: data.pickups.filter(keep),
     ...(data.automation && {
-      automation: { ...data.automation, events: data.automation.events.filter(keep) },
+      automation: {
+        ...data.automation,
+        events: data.automation.events.filter(keep),
+        ...(book && {
+          throne: {
+            ...throne,
+            book: {
+              ...book,
+              wins: clears.length,
+              losses: throneRuns.filter((r) => r.kind === '战败' && !r.baseline).length,
+              baseline_wins: throneRuns.filter((r) => r.kind === '通关' && r.baseline).length,
+              baseline_losses: throneRuns.filter((r) => r.kind === '战败' && r.baseline).length,
+              average_seconds: throneAverage(throneRuns),
+              runs: throneRuns,
+              loot: book.loot.filter(keep),
+              actions: book.actions.filter(keep),
+            },
+          },
+        }),
+      },
     }),
   }
 }
@@ -416,6 +646,19 @@ export function activity(data: Data, game: 'gray' | 'tbh') {
     return { title: '待检查', tone: 'paused' }
   return { title: gray ? '运行中' : '观察中', tone: 'ok' }
 }
+export function throneActivity(state?: ThroneState) {
+  if (!state?.enabled) {
+    return state?.phase === '未连接' ? { title: '未连接', tone: 'off' } : { title: '未启动', tone: 'off' }
+  }
+  if (state.hold) return { title: '待核对', tone: 'paused' }
+  if (state.paused) return { title: '已暂停', tone: 'paused' }
+  if (!state.last_frame_at) return { title: '等待画面', tone: 'paused' }
+  if (state.stale || state.frame_stale || /未知|失效|遮挡|未找到|最小化|等待有效画面/.test(state.phase || ''))
+    return { title: '画面未知', tone: 'paused' }
+  const issue = [state.phase, state.detail].join(' ')
+  if (/等待前台|等待空闲|等待系统对话框/.test(issue)) return { title: '等待空闲', tone: 'paused' }
+  return { title: '观察中', tone: 'ok' }
+}
 export function saleChart(rows: Sale[], minutes: number) {
   const known = rows.filter((s) => s.gold != null && Number.isFinite(Date.parse(s.when)))
   if (!known.length) return []
@@ -441,7 +684,7 @@ export function saleChart(rows: Sale[], minutes: number) {
   return bins
 }
 export type AutomationAction = 'start' | 'pause' | 'resume' | 'stop'
-export type AutomationCommand = `${AutomationAction}-${Game | 'both'}`
+export type AutomationCommand = `${AutomationAction}-${AutomationGame | 'both' | 'all'}`
 export type Command =
   | AutomationCommand
   | 'warehouse-chests-deskrawl'

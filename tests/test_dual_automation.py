@@ -31,9 +31,9 @@ class OperationTests(unittest.TestCase):
                 api.config(self.d)
 
     def test_immediate_and_independent_timers(self):
-        self.assertEqual([due_at(self.c,g,{}) for g in api.GAMES],[100,100])
+        self.assertEqual([due_at(self.c,g,{}) for g in api.GAMES],[100,100,None])
         self.c["settings"]["immediate"]=False
-        self.assertEqual([due_at(self.c,g,{}) for g in api.GAMES],[700,700])
+        self.assertEqual([due_at(self.c,g,{}) for g in api.GAMES],[700,700,None])
         self.c["settings"]["tbh_minutes"]=5
         timer={"session":self.c["tbh"]["session"],"last_pick":5300}
         self.assertEqual(due_at(self.c,"tbh",timer),5600)
@@ -77,7 +77,7 @@ class OperationTests(unittest.TestCase):
         journal=api.Journal(self.d/"v2")
         for g in api.GAMES:journal.record(g,"验证","离线数据",count=2)
         snap=board.snapshot()["data"]["automation"]
-        self.assertEqual([e["game"] for e in snap["events"]],["tbh","deskrawl"])
+        self.assertEqual([e["game"] for e in snap["events"]],["throne","tbh","deskrawl"])
         self.assertFalse(snap["tbh"]["enabled"])
         self.assertEqual(snap["events"][0]["count"],2)
 

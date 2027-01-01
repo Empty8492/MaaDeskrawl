@@ -11,7 +11,8 @@ const executablePath = [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
 ].find((path) => path && existsSync(path))
-const screenshots = fileURLToPath(new URL('../../runtime/appearance-check/', import.meta.url))
+const screenshots =
+  process.env.BOARD_APPEARANCE_DIR || fileURLToPath(new URL('../../runtime/appearance-check/', import.meta.url))
 const browser = await chromium.launch({ executablePath, headless: true })
 
 try {

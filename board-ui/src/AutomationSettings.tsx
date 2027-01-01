@@ -1,17 +1,37 @@
 import { useState, type FormEvent } from 'react'
-import { Bell, Clock3, Gamepad2 } from 'lucide-react'
+import { Bell, Clock3, Crown, Gamepad2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   automationDefaults,
   bridge,
   deskrawlAutoChestDetail,
   tbhAutoCorrodeDetail,
+  throneModes,
+  throneSkills,
   type AutomationSettings,
   type Data,
 } from './model'
 
-type NumberKey = 'deskrawl_minutes' | 'tbh_minutes' | 'tbh_free' | 'idle_seconds'
-type ToggleKey = 'deskrawl_auto_chests' | 'tbh_auto_corrode' | 'immediate' | 'restore' | 'notify'
+type NumberKey =
+  | 'deskrawl_minutes'
+  | 'tbh_minutes'
+  | 'tbh_free'
+  | 'idle_seconds'
+  | 'throne_minutes'
+  | 'throne_free'
+  | 'throne_skill_once'
+  | 'throne_skill_daily'
+  | 'throne_gold_floor'
+type ToggleKey =
+  | 'deskrawl_auto_chests'
+  | 'tbh_auto_corrode'
+  | 'immediate'
+  | 'restore'
+  | 'notify'
+  | 'throne_audit'
+  | 'throne_eggs'
+  | 'throne_collect'
+  | 'throne_skills'
 
 export default function AutomationSettingsPage({
   data,
@@ -52,7 +72,14 @@ export default function AutomationSettingsPage({
       setBusy(false)
     }
   }
-  const number = (key: NumberKey, label: string, unit: string, minimum: number, maximum: number, detail?: string) => (
+  const number = (
+    key: NumberKey,
+    label: string,
+    unit: string,
+    minimum: number,
+    maximum?: number,
+    detail?: string,
+  ) => (
     <label className="automation-option">
       <span className="setting-label">
         <span>{label}</span>
@@ -98,7 +125,7 @@ export default function AutomationSettingsPage({
     <form className="automation-form" onSubmit={save}>
       {!ready && (
         <p className="warning" role="status">
-          当前未连接双挂控制接口。下方显示默认设置。
+          当前未连接挂机控制接口。下方显示默认设置。
         </p>
       )}
       <fieldset className="automation-fields" disabled={disabled}>
@@ -118,14 +145,7 @@ export default function AutomationSettingsPage({
             autoChestsAvailable,
           )}
           {number('tbh_minutes', 'TBH 开箱间隔', '分钟', 1, 1440)}
-          {number(
-            'tbh_free',
-            'TBH 整理阈值（剩余空格）',
-            '格',
-            1,
-            105,
-            '背包剩余空格为此值或更少时触发整理。',
-          )}
+          {number('tbh_free', 'TBH 整理阈值（剩余空格）', '格', 1, 105, '背包剩余空格为此值或更少时触发整理。')}
           {toggle(
             'tbh_auto_corrode',
             '自动腐蚀',
@@ -139,7 +159,7 @@ export default function AutomationSettingsPage({
             <Gamepad2 size={20} />
             <div>
               <h2>前台窗口</h2>
-              <p>两款游戏轮流使用键鼠。检测到人工操作立即让出。</p>
+              <p>挂机任务轮流使用键鼠。检测到人工操作立即让出。</p>
             </div>
           </div>
           <label className="automation-option">
@@ -155,6 +175,85 @@ export default function AutomationSettingsPage({
           {number('idle_seconds', '自动切窗前连续空闲时间', '秒', 0, 3600)}
           {toggle('restore', '处理后恢复原窗口', '本次任务完成且没有人工操作时恢复。')}
         </section>
+        {data.automation?.throne && (
+          <section className="panel automation-group throne-settings">
+            <div className="automation-group-title">
+              <Crown size={20} />
+              <div>
+                <h2>挂机王座</h2>
+                <p>只看战况时全程只读。托管和开荒模式仅在对应开关开启且画面通过核验时申请切窗。</p>
+              </div>
+            </div>
+            <div className="throne-setting-grid">
+              <div>
+                <label className="automation-option">
+                  <span>挂机王座模式</span>
+                  <select
+                    value={settings.throne_mode}
+                    onChange={(event) =>
+                      update('throne_mode', event.target.value as AutomationSettings['throne_mode'])
+                    }
+                  >
+                    {Object.entries(throneModes).map(([key, name]) => (
+                      <option key={key} value={key}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {number('throne_free', '满包提醒阈值', '格', 0, 200, '装备背包剩余格数达到此值或更少时提醒。')}
+                {number('throne_minutes', '核账间隔', '分钟', 1, 1440)}
+                <div className="automation-option">
+                  <span>仓储处理</span>
+                  <small>容量提醒后由你在游戏内整理。</small>
+                </div>
+              </div>
+              <div>
+                {toggle('throne_audit', '定期核账', '空闲时打开统计或背包，核对战报和物品。')}
+                {toggle('throne_eggs', '自动破壳与补窝', '核对成熟蛋、收录结果和剩余空窝。')}
+                {toggle(
+                  'throne_collect',
+                  '补收遗留物品',
+                  '原生收取完成后，确认跟班仍有待收物品且背包有空位才补收。',
+                )}
+              </div>
+            </div>
+            <details className="throne-budget" open={settings.throne_skills || undefined}>
+              <summary>辅助开荒与技能预算</summary>
+              {toggle(
+                'throne_skills',
+                '按预算升级技能',
+                '仅在「辅助开荒」模式下，按勾选的角色与技能逐级升级。',
+              )}
+              <div className="throne-budget-grid">
+                {number('throne_skill_once', '单次支出上限', '金币', 0)}
+                {number('throne_skill_daily', '每日支出上限', '金币', 0)}
+                {number('throne_gold_floor', '金币保底', '金币', 0)}
+              </div>
+              <p>单次或每日上限为 0、技能清单为空或无法核验消耗时，暂停自动升级。</p>
+              <fieldset className="throne-skill-choices">
+                <legend>允许升级的技能</legend>
+                {throneSkills.map((skill) => (
+                  <label key={skill}>
+                    <input
+                      type="checkbox"
+                      checked={settings.throne_skill_allow.includes(skill)}
+                      onChange={(event) =>
+                        update(
+                          'throne_skill_allow',
+                          event.target.checked
+                            ? [...settings.throne_skill_allow, skill]
+                            : settings.throne_skill_allow.filter((name) => name !== skill),
+                        )
+                      }
+                    />
+                    {skill.replace('/', ' · ')}
+                  </label>
+                ))}
+              </fieldset>
+            </details>
+          </section>
+        )}
         <section className="panel automation-group">
           <div className="automation-group-title">
             <Bell size={20} />

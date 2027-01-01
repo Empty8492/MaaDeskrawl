@@ -26,6 +26,7 @@ import {
   activity,
   automationDefaults,
   bridge,
+  automationGameNames,
   deskrawlAutoChestDetail,
   elapsed,
   fmt,
@@ -36,6 +37,7 @@ import {
   sum,
   tbhStorageDetail,
   type AutomationSettings,
+  type AutomationGame,
   type AutomationState,
   type Command,
   type Data,
@@ -47,21 +49,24 @@ import LootRecent from './LootRecent'
 import { lootStats } from './lootModel'
 import deskrawlBanner from './deskrawl-official.png'
 import tbhBanner from './tbh-official.png'
+import throneBanner from './throne-banner.svg'
 import './automation.css'
 
-const banners = { deskrawl: deskrawlBanner, tbh: tbhBanner }
-export function GameBanner({ game }: { game: Game }) {
+const banners = { deskrawl: deskrawlBanner, tbh: tbhBanner, throne: throneBanner }
+export function GameBanner({ game }: { game: AutomationGame }) {
   return (
     <div
       className={'landscape official-banner ' + game}
       style={{ '--banner-art': `url("${banners[game]}")` } as CSSProperties}
     >
-      <img src={banners[game]} alt={gameNames[game]} />
+      <img src={banners[game]} alt={automationGameNames[game]} />
+      {game === 'throne' && <span aria-hidden="true" className="throne-banner-label">挂机王座</span>}
     </div>
   )
 }
 
-export function Countdown({ state }: { state?: AutomationState }) {
+type Timetable = Pick<AutomationState, 'enabled' | 'paused' | 'passive' | 'next_at' | 'stale' | 'chest_job'>
+export function Countdown({ state }: { state?: Timetable }) {
   const next = state?.next_at
   const [now, setNow] = useState(Date.now)
   const clearing = state?.enabled && !state.stale && state.chest_job?.active
@@ -99,34 +104,56 @@ export type AskControl = (command: Command, settings?: Partial<AutomationSetting
 
 export function OverviewControls({ data, ask, go }: { data: Data; ask: AskControl; go: Go }) {
   if (!data.automation) return null
-  const state = [data.automation.deskrawl, data.automation.tbh]
-  const live = state.filter((game) => game?.enabled)
-  const ready = live.length === 2
+  const { deskrawl, tbh, throne } = data.automation
+  const games = [deskrawl, tbh]
+  if (!throne) return <GroupControl data={data} ask={ask} go={go} games={games} group="both" />
+  return (
+    <div className="overview-control-groups">
+      <GroupControl data={data} ask={ask} games={games} group="both" />
+      <GroupControl data={data} ask={ask} go={go} games={[...games, throne]} group="all" />
+    </div>
+  )
+}
+
+function GroupControl({
+  data, ask, go, games, group,
+}: {
+  data: Data
+  ask: AskControl
+  go?: Go
+  games: Timetable[]
+  group: 'both' | 'all'
+}) {
+  const live = games.filter((game) => game?.enabled)
+  const ready = live.length === games.length
   const paused = ready && live.some((game) => game.paused)
-  const next = ready ? (paused ? 'resume-both' : 'pause-both') : 'start-both'
+  const next = `${ready ? (paused ? 'resume' : 'pause') : 'start'}-${group}` as const
+  const label = group === 'all' ? '三挂' : '双挂'
   return (
     <div className="overview-control">
       <div className="overview-control-summary">
         <Gamepad2 size={17} />
-        <strong>双挂控制</strong>
+        <strong>{label}控制</strong>
         <span>
-          {live.length} / 2 已启用{data.readonly ? ' · 只读' : ''}
+          {live.length} / {games.length} 已启用{data.readonly ? ' · 只读' : ''}
         </span>
       </div>
       <div className="control-actions">
-        <button className="button" onClick={() => go({ page: 'automation-settings' })}>
-          <Settings2 size={15} />
-          挂机设置
-        </button>
+        {go && (
+          <button className="button" onClick={() => go({ page: 'automation-settings' })}>
+            <Settings2 size={15} />
+            挂机设置
+          </button>
+        )}
         {!!live.length && (
-          <button className="button" disabled={data.readonly} onClick={() => ask('stop-both')}>
+          <button className="button" disabled={data.readonly} onClick={() => ask(`stop-${group}`)}>
             <Power size={15} />
-            停止双挂
+            停止{label}
           </button>
         )}
         <button className="primary" disabled={data.readonly} onClick={() => ask(next)}>
           {ready && !paused ? <Pause size={15} /> : <Play size={15} />}
-          {ready ? (paused ? '继续双挂' : '暂停双挂') : '启动双挂'}
+          {ready ? (paused ? '继续' : '暂停') : '启动'}{label}
         </button>
       </div>
     </div>
@@ -307,7 +334,7 @@ export function GameHub({ data, game, ask, go }: { data: Data; game: Game; ask: 
       <div className="hub-toolbar">
         <button className="link" onClick={() => go({ page: 'home' })}>
           <ArrowLeft size={15} />
-          双游戏总览
+          {automation?.throne ? '三游戏总览' : '双游戏总览'}
         </button>
         <button className="button" onClick={() => go({ page: 'automation-settings' })}>
           <Settings2 size={15} />

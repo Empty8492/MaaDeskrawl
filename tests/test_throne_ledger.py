@@ -1,0 +1,205 @@
+import unittest
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from deskrawl.throne_ledger import Ledger, snapshot
+
+
+def at(clock, day=1):
+    return f"2027-01-{day:02d}T{clock}+08:00"
+
+
+def result(kind, clock, seconds, level="简单 8-10", **fields):
+    return dict(kind=kind, time=clock, level=level, seconds=seconds, **fields)
+
+
+class ThroneLedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.ledger = self.open_ledger()
+
+    def open_ledger(self, session="original"):
+        return self.enterContext(closing(Ledger(self.folder, session)))
+
+    def test_failure_banner_requires_two_frames_and_a_fresh_adjacent_retreat(self):
+        loss = result("战败", "21:49", 113.70)
+        self.ledger.observe_level("简单 8-9", at("21:49:00"))
+        for receipt, current in [
+            (None, "简单 8-9"),
+            ({**loss, "seconds": None}, "简单 8-9"),
+            (loss, None),
+            (loss, "简单 8-10"),
+            (loss, "简单 8-8"),
+            (loss, "普通 8-9"),
+        ]:
+            self.ledger.observe_banner(None)
+            for _ in range(2):
+                self.assertEqual(self.ledger.observe_banner(receipt, current, at("21:49:01")), [])
+        self.assertEqual(snapshot(self.folder)["losses"], 0)
+
+        self.ledger.observe_banner(None)
+        self.assertEqual(self.ledger.observe_banner(loss, "简单 8-9", at("21:49:02")), [])
+        entered = self.ledger.observe_banner(loss, "简单 8-9", at("21:49:03"))
+        self.assertEqual([(row["kind"], row["seconds"]) for row in entered], [("战败", 113.70)])
+        self.assertEqual(self.ledger.observe_banner(loss, "简单 8-9", at("21:49:04")), [])
+        self.assertEqual(snapshot(self.folder)["losses"], 1)
+
+    def test_cross_chapter_banner_then_log_keeps_one_win(self):
+        clear = result("通关", "22:01", 184.06)
+        self.assertEqual(self.ledger.observe_banner(clear, "简单 9-1", at("22:01:01")), [])
+        entered = self.ledger.observe_banner(clear, "简单 9-1", at("22:01:02"))
+        self.assertEqual(len(entered), 1)
+        self.assertEqual(self.ledger.observe_logs([{**clear, "gold": 384}], at("22:01:20")), [])
+
+        book = snapshot(self.folder)
+        self.assertEqual((book["wins"], book["baseline_wins"]), (1, 0))
+        self.assertEqual(book["best_clear"], "简单 8-10")
+        self.assertEqual(book["average_seconds"], 184.06)
+        self.assertEqual(book["runs"][0]["when"], at("22:01:02"))
+        self.assertEqual((book["runs"][0]["source"], book["runs"][0]["gold"]), ("横幅与战报日志", 384))
+
+    def test_log_then_failure_banner_refines_duration_and_keeps_attribution(self):
+        clear = result("通关", "21:47", 170.61, "简单 8-9")
+        self.ledger.observe_logs([clear], at("21:47:05"))
+        death = dict(kind="阵亡", time="21:48", hero="狂战士", skill="深渊灾变")
+        failure = result("战败", "21:49", None)
+        entries = self.ledger.observe_logs([failure, death, clear], at("21:49:05"))
+        self.assertEqual([row["kind"] for row in entries], ["战败"])
+        self.assertEqual(entries[0]["first_death"]["hero"], "狂战士")
+
+        loss = {**failure, "seconds": 113.70}
+        self.ledger.observe_banner(loss, "简单 8-9", at("21:49:06"))
+        self.assertEqual(self.ledger.observe_banner(loss, "简单 8-9", at("21:49:07")), [])
+        book = snapshot(self.folder)
+        self.assertEqual((book["losses"], len(book["runs"])), (1, 2))
+        latest = book["runs"][0]
+        self.assertEqual((latest["source"], latest["seconds"]), ("横幅与战报日志", 113.70))
+        self.assertEqual(latest["when"], at("21:49:05"))
+
+    def test_reconnect_reuses_same_minute_occurrences_and_refines_fields(self):
+        older = result("战败", "21:48", 113.70)
+        self.ledger.observe_logs([older, older], at("21:48:29"))
+        newer = result("通关", "21:49", 170.61, "简单 8-9")
+        self.assertEqual(len(self.ledger.observe_logs([newer, older, older], at("21:49:15"))), 1)
+
+        reopened = self.open_ledger("resumed")
+        while_offline = result("战败", "21:51", 141.78)
+        history = [while_offline, {**newer, "gold": 515}, older, older]
+        self.assertEqual(reopened.observe_logs(history, at("21:51:54")), [])
+        book = snapshot(self.folder)
+        self.assertEqual((book["wins"], book["losses"], book["baseline_losses"]), (1, 0, 3))
+        self.assertEqual(len(book["runs"]), 4)
+        self.assertEqual(next(row for row in book["runs"] if row["kind"] == "通关")["gold"], 515)
+
+        arrived = result("通关", "21:53", 173.21, "简单 8-9")
+        rows = reopened.observe_logs([arrived, *history], at("21:53:23"))
+        self.assertEqual([row["session"] for row in rows], ["resumed"])
+        self.assertEqual(reopened.observe_logs([arrived, *history], at("21:53:24")), [])
+        self.assertEqual(snapshot(self.folder)["wins"], 2)
+
+    def test_midnight_rebuilds_the_cursor_without_rebooking_yesterdays_rows(self):
+        old = result("通关", "23:58", 170.61, "简单 8-9")
+        last_night = result("战败", "23:59", 113.70)
+        after_midnight = result("通关", "00:00", 171.24, "简单 8-9")
+        self.ledger.observe_logs([old], at("23:58:35"))
+        self.ledger.observe_logs([last_night, old], at("23:59:37"))
+        self.assertEqual(self.ledger.observe_logs([after_midnight, last_night, old], at("00:00:38", day=2)), [])
+        book = snapshot(self.folder)
+        self.assertEqual((book["wins"], book["losses"], book["baseline_wins"]), (0, 1, 2))
+        self.assertEqual([row["time"] for row in book["runs"]], ["00:00", "23:59", "23:58"])
+        self.assertEqual(book["runs"][1]["when"], at("23:59:37"))
+
+        latest = result("战败", "00:02", 141.78)
+        entered = self.ledger.observe_logs([latest, after_midnight, last_night, old], at("00:02:42", day=2))
+        self.assertEqual([row["seconds"] for row in entered], [141.78])
+        self.assertEqual(snapshot(self.folder)["losses"], 2)
+
+    def test_reordered_log_or_cleared_view_cannot_book_an_old_row_as_live(self):
+        older = result("通关", "21:47", 170.61, "简单 8-9")
+        newer = result("战败", "21:49", 113.70)
+        self.ledger.observe_logs([newer, older], at("21:49:05"))
+        self.assertEqual(self.ledger.observe_logs([older, newer], at("21:49:06")), [])
+        self.assertEqual(len(snapshot(self.folder)["runs"]), 2)
+
+        self.ledger.observe_logs([], at("21:49:10"))
+        new = result("通关", "21:50", 169.95, "简单 8-9")
+        self.assertEqual(self.ledger.observe_logs([new, newer, older], at("21:50:01")), [])
+        self.assertEqual((snapshot(self.folder)["wins"], snapshot(self.folder)["baseline_wins"]), (0, 2))
+
+    def test_stack_delta_and_log_share_a_receipt_in_either_arrival_order(self):
+        older = result("战败", "21:47", 113.70)
+        scroll = "初级技能卷轴"
+        book = "小经验书"
+        self.ledger.observe_logs([older], at("21:47:15"))
+        self.ledger.observe_inventory(materials={scroll: 63, book: 2}, observed_at=at("21:48:00"))
+        first = dict(kind="获得", time="21:49", name=scroll, count=1)
+        self.ledger.observe_logs([first, older], at("21:49:05"))
+        inventory = self.ledger.observe_inventory(
+            materials={scroll: 64, book: 2}, bag_used=2, capacity=48, observed_at=at("21:49:50"),
+        )
+        self.assertEqual(inventory, [])
+
+        delta, = self.ledger.observe_inventory(materials={book: 9}, observed_at=at("21:52:30"))
+        second = dict(kind="获得", time="21:52", name=book, count=7)
+        self.assertEqual(self.ledger.observe_logs([second, first, older], at("21:52:45")), [])
+        receipts = snapshot(self.folder)["loot"]
+        self.assertEqual([(row["name"], row["count"]) for row in receipts], [(book, 7), (scroll, 1)])
+        self.assertEqual(receipts[0]["id"], delta["id"])
+        self.assertTrue(all(row["confirmed_in_bag"] and row["verified"] for row in receipts))
+
+    def test_inventory_counter_reset_does_not_turn_slots_into_drop_receipts(self):
+        self.ledger.observe_inventory({"优秀": 10}, bag_used=32, capacity=80, observed_at=at("21:38:01"))
+        self.ledger.observe_inventory({"优秀": 12}, bag_used=34, capacity=80, observed_at=at("21:39:01"))
+        book = snapshot(self.folder)
+        self.assertEqual(book["inventory"]["equipment_delta"], {"优秀": 2})
+        self.assertEqual(book["loot"], [])
+        self.ledger.observe_inventory({"优秀": 1}, bag_used=28, capacity=80, observed_at=at("21:41:01"))
+        book = snapshot(self.folder)
+        self.assertEqual(book["inventory"]["equipment_delta"], {})
+        self.assertEqual(book["inventory"]["free"], 52)
+        self.assertEqual(book["loot"], [])
+
+    def test_unresolved_action_survives_session_and_is_charged_once_on_its_own_day(self):
+        action = self.ledger.begin_action("育蛋", {"ready": 1}, cost=3, daily_limit=3, observed_at=at("23:59:50"))
+        self.assertTrue(action)
+        resumed = self.open_ledger("resumed")
+        self.assertEqual(resumed.pending_action()["id"], action)
+        self.assertIsNone(resumed.begin_action("育蛋", {"ready": 1}, observed_at=at("00:00:01", day=2)))
+
+        evidence = {"new_pet": "赤沙毒蝎", "actual_cost": 2}
+        loot = [dict(name="赤沙毒蝎", count=1, quality="稀有", item_level=10)]
+        finished = resumed.finish_action(action, evidence, loot=loot, observed_at=at("00:00:05", day=2))
+        self.assertEqual(finished["outcome"], "confirmed")
+        self.assertEqual(resumed.finish_action(action, evidence, loot=loot), finished)
+        self.assertIsNone(resumed.pending_action())
+        self.assertEqual((resumed.budget_spent("2027-01-01"), resumed.budget_spent("2027-01-02")), (2, 0))
+        row, = snapshot(self.folder)["loot"]
+        self.assertEqual((row["name"], row["item_level"]), ("赤沙毒蝎", 10))
+
+    def test_lower_stage_refarming_does_not_reset_three_failures_on_the_target(self):
+        history = [result("通关", "21:47", 170.61, "简单 8-9")]
+        self.ledger.observe_logs(history, at("21:47:35"))
+        for minute, seconds in (("49", 113.70), ("52", 141.78), ("55", 130.27)):
+            history.insert(0, result("战败", f"21:{minute}", seconds))
+            self.ledger.observe_logs(history, at(f"21:{minute}:38"))
+            refarm = str(int(minute) + 1)
+            history.insert(0, result("通关", f"21:{refarm}", 173.21, "简单 8-9"))
+            self.ledger.observe_logs(history, at(f"21:{refarm}:40"))
+        stall = snapshot(self.folder)["stall"]
+        self.assertEqual((stall["level"], stall["count"]), ("简单 8-10", 3))
+
+        history.insert(0, result("通关", "22:01", 184.06))
+        self.ledger.observe_logs(history, at("22:01:05"))
+        self.assertIsNone(snapshot(self.folder)["stall"])
+
+    def test_snapshot_of_missing_ledger_is_read_only(self):
+        missing = self.folder / "missing"
+        book = snapshot(missing)
+        self.assertEqual((book["wins"], book["losses"], book["runs"], book["loot"]), (0, 0, [], []))
+        self.assertIsNone(book["last_result_at"])
+        self.assertFalse(missing.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
