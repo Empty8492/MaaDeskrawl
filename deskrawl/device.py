@@ -224,7 +224,13 @@ class Device:
 
     def key(self, key):
         code = {"SPACE":32,"ESC":27,"I":73,"R":82,"M":77,"C":67,"J":74,"B":66,"H":72,"W":87,"P":80,"F":70,"Q":81,"TAB":9}[key]
-        self.check()
+        try:
+            self.check()
+        except Blocked as exc:
+            # Only this guard precedes the controller request. A rejected
+            # or interrupted controller request must remain ambiguous.
+            exc.key_not_dispatched = True
+            raise
         if not self.ctrl.post_key_down(code).wait().succeeded:
             raise Blocked("按键失败")
         pressed_at = time.time()

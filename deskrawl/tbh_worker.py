@@ -466,6 +466,10 @@ class TBHWorker:
         except Blocked as exc:
             if pressed_at:=getattr(exc,'key_down_at',None):
                 self._record_space(pressed_at)
+            elif getattr(exc,'key_not_dispatched',False) is True:
+                # Explicit pre-dispatch rejection only. Missing timestamps
+                # after a crash or uncertain delivery still require review.
+                self.persist(pending=None)
             raise
         self._record_space(time.time())
         self.phase('已按空格','读取系统日志的新增物品，随后复扫背包')

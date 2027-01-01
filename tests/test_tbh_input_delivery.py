@@ -19,7 +19,16 @@ class WheelTests(unittest.TestCase):
         with self.assertRaises(device.Blocked) as blocked:
             device.Device.key(dev,'SPACE')
         self.assertFalse(hasattr(blocked.exception,'key_down_at'))
+        self.assertTrue(blocked.exception.key_not_dispatched)
+        self.assertFalse(getattr(raised.exception,"key_not_dispatched",False))
         dev.ctrl.post_key_down.assert_called_once_with(32)
+
+    def test_controller_failure_is_not_a_guard_rejection(self):
+        dev=Mock()
+        dev.ctrl.post_key_down.return_value.wait.return_value.succeeded=False
+        with self.assertRaises(device.Blocked) as error:
+            device.Device.key(dev,'SPACE')
+        self.assertFalse(getattr(error.exception,"key_not_dispatched",False))
 
     def test_single_wheel_event_at_existing_cursor(self):
         with patch.object(device.USER, 'SendInput', return_value=1) as send:

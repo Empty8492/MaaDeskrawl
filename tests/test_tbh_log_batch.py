@@ -290,6 +290,24 @@ class Receipts(unittest.TestCase):
         self.w.dev.key.assert_called_once_with("SPACE")
         self.w.dev.hover.assert_not_called()
 
+    def test_only_explicit_rejection_before_space_can_drop_unsent_intent(self):
+        from deskrawl.device import Blocked
+        frame=np.zeros((1115,1212,3),np.uint8)
+        self.w.dev.frame.return_value=frame
+        self.w.scan_items=Mock(return_value=("pre",self.pre))
+        self.w.loot_log.harvest_view=Mock(return_value=([],False,False))
+        for rejected in (True,False):
+            interruption=Blocked("让出键鼠")
+            if rejected:
+                interruption.key_not_dispatched=True
+            self.w.dev.key.side_effect=interruption
+            with patch("deskrawl.tbh_worker.visible_chests",return_value=("蓝色宝箱",)), patch("deskrawl.tbh_worker.V.battle",return_value=True):
+                with self.assertRaises(Blocked):
+                    self.w.pickup()
+            self.assertEqual(self.w.s["pending"] is None,rejected)
+            self.w.dev.key.assert_called_once_with("SPACE")
+            self.w.dev.key.reset_mock()
+
     def test_manual_takeover_after_space_persists_delivery_without_more_input(self):
         from deskrawl.device import Blocked
         frame=np.zeros((1115,1212,3),np.uint8)
