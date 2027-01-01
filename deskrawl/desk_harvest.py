@@ -89,6 +89,25 @@ def quantity(frame, slot, reader):
     return 1 if white.sum()<5 else None
 
 
+def _faded_glow(before,after,shift):
+    """Check the vertical fade over textured equipment, without masking digits."""
+    if before.shape!=(16,19,3) or shift[:2].any():
+        return False
+    # The tint can make a pale part of the artwork neutral. It should not
+    # create a bright white core or move the underlying blue-channel edges.
+    if any(tile.min(2).max()>=210 for tile in (before,after)):
+        return False
+    blue,green,red=cv2.split(shift)
+    if blue.min() < -16 or np.mean((green>=2)&(red>=2))<.75:
+        return False
+    a,b=before[:,:,0],after[:,:,0]
+    if min(a.std(),b.std())<10 or cv2.matchTemplate(a,b,cv2.TM_CCOEFF_NORMED)[0,0]<.995:
+        return False
+    # Different base colours attenuate red and green by different amounts.
+    # Both must show the same broad increase toward the lower edge.
+    return all(np.corrcoef(np.arange(16),channel.mean(1))[0,1]>.93 for channel in (green,red))
+
+
 def _gold_glow_only(before,after):
     """A pulsing gold tint changes the white mask without drawing digits."""
     shift=after.astype(np.int16)-before.astype(np.int16)
@@ -104,6 +123,7 @@ def _gold_glow_only(before,after):
     # corner. Even a partial white stroke breaks this condition.
     return (blue.max()<=0 and blue.min()<=-2 and green.min()>=0 and red.min()>=0
             and (np.all(np.abs(red-green)<=2+np.maximum(red,green)//10)
+                 or _faded_glow(before,after,shift)
                  or (np.abs(red-green).max()<=6 and
                      (edge_only(before,after) or edge_only(after,before))))
             and np.count_nonzero(red>=8)>=40)

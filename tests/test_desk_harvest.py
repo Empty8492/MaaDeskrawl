@@ -70,6 +70,27 @@ class DeskHarvest(TestCase):
             marked[6:11,11:14]=value
             self.assertFalse(h._gold_glow_only(blue,marked))
 
+    def test_transparent_tint_must_preserve_the_art_and_vertical_fade(self):
+        base=np.full((16,19,3),85,np.uint8)
+        base[:,::2,0]=166
+        base[-1,::2,1:]=119
+        delta=np.zeros_like(base,dtype=np.int16)
+        ramp=np.maximum(np.arange(16)-1,0)[:,None]
+        delta[:,:,0]=-(ramp//2)
+        delta[:,:,1]=3*ramp
+        delta[:,:,2]=2*ramp
+        lit=(base+delta).astype(np.uint8)
+        self.assertTrue(h._gold_glow_only(base,lit))
+        self.assertTrue(h._gold_glow_only(lit,base))
+        changed_art=delta.copy()
+        changed_art[6:10,9:12,0]=-40
+        reversed_fade=delta.copy()
+        reversed_fade[2:]=delta[:1:-1]
+        for altered in (np.roll(delta,6,axis=0),changed_art,reversed_fade):
+            self.assertFalse(h._gold_glow_only(base,(base+altered).astype(np.uint8)))
+        lit[5:11,12:14]=248
+        self.assertFalse(h._gold_glow_only(base,lit))
+
     def test_new_gear_mixed_with_stacked_gems(self):
         rows=h.replay_pickup(*pair("5a5e"),self.reader)
         self.assertEqual([(r["slot"],r["name"],r["count"]) for r in rows],[
