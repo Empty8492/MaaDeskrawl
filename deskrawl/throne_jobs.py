@@ -92,16 +92,20 @@ class Jobs:
         old = {h for h,_ in self.created}
         until = time.monotonic()+4
         candidate = None
+        since = 0
         while time.monotonic() < until:
             known = self.dev.refresh()
             fresh = set(known)-old
             if old.issubset(known) and len(fresh)==1:
                 h, = fresh
-                if known[h] == candidate and USER.GetForegroundWindow() == h:
+                if (known[h] == candidate and time.monotonic()-since >= .55
+                        and USER.GetForegroundWindow() == h):
                     self.dev.adopt({h})
                     self.created.append((h,kind))
                     return h
-                candidate = known[h]
+                if candidate != known[h]:
+                    candidate = known[h]
+                    since = time.monotonic()
             if not self.dev.guard.quiet():
                 self.dev.guard.interrupted = True
                 raise Blocked("人工接管，放弃切换")

@@ -57,12 +57,12 @@ def pet_icon(frame):
 
 def _switch(a):
     """Require a track and a clearly positioned white thumb."""
-    white = np.min(a, axis=2) > 200
-    left, right = white[:, :18].mean(), white[:, -18:].mean()
+    white = np.min(a[5:-5], axis=2) > 207
+    left, right = white[:, 5:17].mean(), white[:, -17:-5].mean()
     green = (a[:, :, 1].astype(int) - a[:, :, 2] > 45).mean()
-    if left < .15 and right > .22 and green > .25:
+    if left < .15 and right > .40 and green > .25:
         return True
-    if right < .15 and left > .22 and green < .05:
+    if right < .15 and left > .40 and green < .05:
         return False
     return None
 

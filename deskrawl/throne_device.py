@@ -175,9 +175,14 @@ class ThroneDevice:
             raise Blocked("未获得王座面板权限")
         self.refresh()
         h = USER.GetForegroundWindow()
-        if h not in allowed or not self.guard.quiet() or not self._view(h).info.valid():
+        if h not in allowed or not self.guard.quiet():
             self.guard.interrupted = True
             raise Blocked("前台变化，已让出王座控制")
+        # Creating FramePool takes time. Engine may still move a new window
+        # while connecting. Do not confuse layout invalidation with a user.
+        info = self.root if h == self.root.hwnd else self._panels.get(h)
+        if info is None or not info.valid():
+            raise Blocked("王座窗口仍在移动，丢弃本次读数")
         self.hwnd = h
         self._permission()
         return h
