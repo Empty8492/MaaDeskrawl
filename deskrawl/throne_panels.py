@@ -240,13 +240,13 @@ class Panels:
         if label == "自动收取":
             p.page = "history"
             if integer(count) is None:
-                # Single digits surrounded by wide blank margins can grow
+                # Short counts surrounded by wide blank margins can grow
                 # spurious suffixes in OCR. Never truncate a wider number.
                 ink = cv2.cvtColor(a[116:137,195:282],cv2.COLOR_BGR2GRAY) < 125
                 if ink[:, :29].any() or ink[:, 57:].any():
                     return True
                 count = self.read(a,[(224,116,252,136)],.94)[0]
-                if not re.fullmatch(r"\d",count):
+                if not re.fullmatch(r"\d{1,2}",count):
                     return True
             p.data["collected_total"] = integer(count)
             if m := re.search(r"暂缓\(?(\d+)\)?",protections):
@@ -322,8 +322,9 @@ class Panels:
         rows = []
         if _yellow(a[59:77,38:195]) > .60:
             # The first visible hero name can overlap the lower edge of this
-            # banner. Read only the upper text line, excluding its arrow.
-            hint = cv2.cvtColor(a[60:75,96:148], cv2.COLOR_BGR2GRAY)
+            # banner. The upper strokes above that overlap still read the
+            # complete prompt without admitting the name or the arrow.
+            hint = cv2.cvtColor(a[60:72,96:148], cv2.COLOR_BGR2GRAY)
             (text, score), = self.reader._ocr([
                 cv2.resize(hint, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
             ])

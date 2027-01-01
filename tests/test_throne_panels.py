@@ -40,7 +40,7 @@ class HeroRosterTests(unittest.TestCase):
 
     def test_yellow_above_hint_exposes_scroll_evidence_without_clicks(self):
         self.frame[59:77,38:195] = (55, 210, 240)
-        for count in (2, 4):
+        for count in (1, 2, 4):
             with self.subTest(count=count):
                 self.replies((f"上方 {count} 位",))
                 panel = self.panels.identify(self.frame)
@@ -48,6 +48,17 @@ class HeroRosterTests(unittest.TestCase):
                 self.assertEqual(panel.data["roster_above"], count)
                 self.assertEqual(panel.data["roster"], [])
                 self.assertEqual(set(panel.buttons), {"close"})
+
+    def test_hint_crop_avoids_the_overlapping_hero_name(self):
+        self.frame[59:77,38:195] = (55, 210, 240)
+        self.frame[73:76,96:148] = (25, 33, 43)
+        self.replies(("上方1位",))
+        panel = self.panels.identify(self.frame)
+        hint = self.reader._ocr.call_args_list[1].args[0][0]
+        self.assertEqual(hint.shape, (36, 156))
+        self.assertTrue(np.all(hint > 150))
+        self.assertEqual(panel.data["roster_above"], 1)
+        self.assertEqual(set(panel.buttons), {"close"})
 
     def test_unverified_hint_does_not_enable_scroll_or_skill_targets(self):
         self.replies()
@@ -99,15 +110,15 @@ class CloseMarkTests(unittest.TestCase):
     def test_narrow_history_count_requires_blank_margins(self):
         reader = Panels(Mock())
         a = np.full((695,605,3),230,np.uint8)
-        for extra in (False,True):
+        for extra, value in ((False,"5"),(False,"18"),(True,"18")):
             if extra:
                 a[123,210] = 0
             reader.read=Mock(side_effect=[["星辉管家","收取保护","收取保护"],["","",""],
-                                          ["自动收取","",""],["5"],[]])
+                                          ["自动收取","",""],[value],[]])
             p = Mock(buttons={},data={})
             self.assertTrue(reader._butler(a,p))
             self.assertEqual(p.page,"history")
-            self.assertEqual(p.data.get("collected_total"),None if extra else 5)
+            self.assertEqual(p.data.get("collected_total"),None if extra else int(value))
 
     def test_same_cross_in_normal_and_hover_colors(self):
         for color in ((221, 240, 248), (72, 198, 240), (245, 155, 72)):
