@@ -1,9 +1,19 @@
 """Short, foreground-only jobs. No direct clicks outside the scheduler's lease."""
 from __future__ import annotations
 
+import re
 import time
 
 from .device import Blocked, USER, save
+
+
+def _observed(data, key):
+    value = data.get(key)
+    if key == "nests" and value:
+        # A live countdown can tick between frames. Retain each egg's identity
+        # and position, including the transition to a hatchable or empty nest.
+        return tuple(re.sub(r"\d{1,2}:[0-5]\d$", "", s) for s in value)
+    return value
 
 
 class Jobs:
@@ -54,13 +64,11 @@ class Jobs:
         prior = None
         frame = None
         while True:
-            if not self.dev.guard.quiet():
-                self.dev.guard.interrupted = True
-                raise Blocked("人工接管，已停止面板操作")
+            self.dev._permission()
             panels = self.dev.refresh()
+            if self.dev.hwnd != h or set(panels) != {key for key, _ in self.created}:
+                raise Blocked("王座面板集合或前台已变化")
             if h in panels:
-                if set(panels) != {key for key, _ in self.created}:
-                    raise Blocked("出现其他面板，停止王座操作")
                 try:
                     frame = self.dev._view(h).frame()
                 except Blocked:
@@ -72,10 +80,13 @@ class Jobs:
                     time.sleep(.15)
                     continue
                 panel = self._sample(h,frame,kind)
+                self.dev._permission()
                 if panel and (not test or test(panel)):
-                    signature = (panel.kind,panel.page,panel.scale,panel.buttons,
-                                 tuple(panel.data.get(k) for k in stable))
+                    signature = (panels[h],panel.kind,panel.page,panel.scale,panel.buttons,
+                                 tuple(_observed(panel.data,k) for k in stable))
                     if signature == prior:
+                        if panels != self.dev.refresh():
+                            raise Blocked("读取期间王座面板发生变化")
                         self._evidence(kind, frame)
                         self.last = panel
                         return panel
@@ -96,19 +107,22 @@ class Jobs:
         while time.monotonic() < until:
             known = self.dev.refresh()
             fresh = set(known)-old
+            if not old.issubset(known) or len(fresh)>1:
+                raise Blocked("王座面板来源不唯一，保留现场")
+            foreground = self.dev.transition({self.dev.hwnd, *fresh})
             if old.issubset(known) and len(fresh)==1:
                 h, = fresh
-                if (known[h] == candidate and time.monotonic()-since >= .55
-                        and USER.GetForegroundWindow() == h):
+                if foreground != h:
+                    candidate = None
+                elif known[h] == candidate and time.monotonic()-since >= .55:
                     self.dev.adopt({h})
                     self.created.append((h,kind))
                     return h
-                if candidate != known[h]:
+                elif candidate != known[h]:
                     candidate = known[h]
                     since = time.monotonic()
-            if not self.dev.guard.quiet():
-                self.dev.guard.interrupted = True
-                raise Blocked("人工接管，放弃切换")
+            else:
+                candidate = None
             time.sleep(.10)
         raise Blocked("未取得唯一新面板，保留现场")
 
@@ -126,7 +140,7 @@ class Jobs:
             f = self._sample(h,frame,kind)
             return (f is not None and f.page==p.page and button in f.buttons
                     and f.point(button)==p.point(button)
-                    and all(f.data.get(k)==p.data.get(k) for k in fields))
+                    and all(_observed(f.data,k)==_observed(p.data,k) for k in fields))
         def begin():
             if not intent:
                 return
@@ -151,8 +165,12 @@ class Jobs:
         self._click(p,"close")
         prior = self.created[-2][0] if len(self.created)>1 else self.root
         until = time.monotonic()+2
+        expected = {key for key,_ in self.created[:-1]}
         while time.monotonic()<until:
-            if h not in self.dev.refresh() and USER.GetForegroundWindow()==prior:
+            current = set(self.dev.refresh())
+            if current not in (expected,expected|{h}):
+                raise Blocked("王座面板关闭期间出现其他变化")
+            if self.dev.transition({h,prior}) == prior and current == expected:
                 self.dev.adopt({prior})
                 self.created.pop()
                 return
@@ -262,7 +280,7 @@ class Jobs:
 
     def _nursery(self,h):
         p = self._read(h,"pets",test=lambda x:x.page=="nursery" and "待核" not in x.data["nests"],
-                       stable=("waiting",))
+                       stable=("waiting","nests"))
         self.w.accept(p)
         return p
 

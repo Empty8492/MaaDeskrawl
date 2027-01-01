@@ -266,6 +266,8 @@ class ThroneWorker:
             if "materials" in data:
                 self.ledger.observe_inventory(materials=data["materials"],source="材料背包")
         if panel.kind == "report":
+            if panel.page == "logs" and data.get("logs") == []:
+                self.ledger.observe_logs([])
             data = {key:val for key,val in data.items() if val}
             if data.get("logs"):
                 rows = [r.copy() for r in data.pop("logs")]

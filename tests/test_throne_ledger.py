@@ -115,6 +115,49 @@ class ThroneLedgerTests(unittest.TestCase):
         self.assertEqual([row["seconds"] for row in entered], [141.78])
         self.assertEqual(snapshot(self.folder)["losses"], 2)
 
+    def test_reordered_first_frame_after_midnight_cannot_backdate_a_known_run(self):
+        older = result("通关", "23:50", 170.61, "简单 8-9")
+        newer = result("战败", "23:56", 113.70)
+        self.ledger.observe_logs([newer, older], at("23:57:00"))
+        old_book = snapshot(self.folder)
+        resumed = self.open_ledger("resumed")
+        self.assertEqual(resumed.observe_logs([older, newer], at("00:00:05", day=2)), [])
+        self.assertEqual(snapshot(self.folder)["runs"], old_book["runs"])
+
+        first = result("通关", "00:01", 171.24, "简单 8-9")
+        self.assertEqual(resumed.observe_logs([first, newer, older], at("00:01:12", day=2)), [])
+        next_loss = result("战败", "00:02", 141.78)
+        rows = resumed.observe_logs([next_loss, first, newer, older], at("00:02:22", day=2))
+        self.assertEqual([row["seconds"] for row in rows], [141.78])
+        book = snapshot(self.folder)
+        self.assertEqual((book["losses"], book["baseline_losses"], len(book["runs"])), (1, 1, 4))
+
+    def test_no_overlap_retains_gap_rows_as_baseline_then_resumes_live_accounting(self):
+        old = result("通关", "21:30", 170.61, "简单 8-9")
+        self.ledger.observe_logs([old], at("21:30:44"))
+        gap = [result("战败", "21:48", 113.70), result("通关", "21:46", 173.21, "简单 8-9")]
+        self.assertEqual(self.ledger.observe_logs(gap, at("21:48:40")), [])
+        self.assertEqual(self.ledger.observe_logs(gap, at("21:48:41")), [])
+        book = snapshot(self.folder)
+        self.assertEqual((book["wins"], book["losses"], len(book["runs"])), (0, 0, 3))
+
+        arrived = result("通关", "21:50", 184.06)
+        rows = self.ledger.observe_logs([arrived, *gap], at("21:50:07"))
+        self.assertEqual([row["seconds"] for row in rows], [184.06])
+        book = snapshot(self.folder)
+        self.assertEqual((book["wins"], book["baseline_wins"], book["baseline_losses"]), (1, 2, 1))
+
+    def test_banner_at_midnight_merges_into_the_first_log_baseline(self):
+        older = result("通关", "23:57", 173.21, "简单 8-9")
+        self.ledger.observe_logs([older], at("23:57:30"))
+        clear = result("通关", "00:00", 184.06)
+        self.ledger.observe_banner(clear, "简单 9-1", at("00:00:03", day=2))
+        self.assertEqual(len(self.ledger.observe_banner(clear, "简单 9-1", at("00:00:04", day=2))), 1)
+        self.assertEqual(self.ledger.observe_logs([{**clear, "gold": 384}, older], at("00:00:25", day=2)), [])
+        book = snapshot(self.folder)
+        self.assertEqual((book["wins"], book["baseline_wins"], len(book["runs"])), (1, 1, 2))
+        self.assertEqual((book["runs"][0]["source"], book["runs"][0]["gold"]), ("横幅与战报日志", 384))
+
     def test_reordered_log_or_cleared_view_cannot_book_an_old_row_as_live(self):
         older = result("通关", "21:47", 170.61, "简单 8-9")
         newer = result("战败", "21:49", 113.70)
@@ -176,6 +219,22 @@ class ThroneLedgerTests(unittest.TestCase):
         self.assertEqual((resumed.budget_spent("2027-01-01"), resumed.budget_spent("2027-01-02")), (2, 0))
         row, = snapshot(self.folder)["loot"]
         self.assertEqual((row["name"], row["item_level"]), ("赤沙毒蝎", 10))
+
+    def test_stale_pre_intent_evidence_cannot_clear_a_pending_action(self):
+        action = self.ledger.begin_action("育蛋", {"ready": 1}, cost=3, observed_at=at("00:00:02", day=2))
+        resumed = self.open_ledger("resumed")
+        evidence = {"new_pet": "赤沙毒蝎", "actual_cost": 2}
+        loot = [dict(name="赤沙毒蝎", count=1)]
+        with self.assertRaisesRegex(ValueError, "早于"):
+            resumed.finish_action(action, evidence, loot=loot, observed_at=at("23:59:59"))
+        self.assertEqual(resumed.pending_action()["id"], action)
+        self.assertIsNone(resumed.begin_action("育蛋", {"ready": 1}, observed_at=at("00:00:03", day=2)))
+        self.assertEqual(snapshot(self.folder)["loot"], [])
+
+        finished = resumed.finish_action(action, evidence, loot=loot, observed_at=at("00:00:05", day=2))
+        self.assertEqual(finished["outcome"], "confirmed")
+        self.assertEqual(resumed.budget_spent("2027-01-02"), 2)
+        self.assertEqual(len(snapshot(self.folder)["loot"]), 1)
 
     def test_lower_stage_refarming_does_not_reset_three_failures_on_the_target(self):
         history = [result("通关", "21:47", 170.61, "简单 8-9")]

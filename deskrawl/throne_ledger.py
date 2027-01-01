@@ -176,7 +176,7 @@ def _receipt_fields(raw):
     return row
 
 
-def _normalized_log(rows, observed):
+def _normalized_log(db, rows, observed):
     result = []
     later = observed + timedelta(minutes=1)
     for raw in rows:
@@ -193,8 +193,17 @@ def _normalized_log(rows, observed):
             continue
         hours, minutes = map(int, clock.split(":"))
         event = later.replace(hour=hours, minute=minutes, second=0, microsecond=0)
-        if event > later + timedelta(minutes=2):
-            event -= timedelta(days=1)
+        if event > later:
+            if result:
+                # An apparent rollover can be a reordered row already known on this day.
+                same_day = {**row, "minute": event.isoformat(timespec="minutes")}
+                if event <= later + timedelta(minutes=2):
+                    return None
+                known = db.execute("SELECT data FROM log_rows WHERE minute=?", (same_day["minute"],))
+                if any(_matches(same_day, json.loads(data)) for (data,) in known):
+                    return None
+            if event > later + timedelta(minutes=2):
+                event -= timedelta(days=1)
         later = event
         row.update(time=f"{hours:02d}:{minutes:02d}", minute=event.isoformat(timespec="minutes"))
         result.append(row)
@@ -594,20 +603,23 @@ class Ledger:
         if rows is None:
             return []
         rows = list(rows)
-        if not rows:
-            self._log_needs_baseline = True
-            return []
         now = _date_time(observed_at)
         when = _stamp(now)
-        rows = _normalized_log(rows, now)
-        if not rows:
-            return []
         with self._db:
             self._db.execute("BEGIN IMMEDIATE")
             previous = _state(self._db, "log_window", [])
             checkpoint = _state(self._db, "log_checkpoint", {})
             last = _date_time(checkpoint["when"]) if "when" in checkpoint else None
             if last is not None and now < last:
+                return []
+            if not rows:
+                self._log_needs_baseline = True
+                return []
+            rows = _normalized_log(self._db, rows, now)
+            if rows is None:
+                self._log_needs_baseline = True
+                return []
+            if not rows:
                 return []
             rebuild = (self._log_needs_baseline or checkpoint.get("session") != self.session
                        or last is None or now.date() != last.date())
@@ -809,11 +821,14 @@ class Ledger:
             action = _read_action(self._db.execute("SELECT * FROM actions WHERE id=?", (ident,)).fetchone())
             if action is None or action["outcome"] not in _PENDING:
                 return action
+            if outcome != "review" and not _newer(when, action["when"]):
+                raise ValueError("操作结果采集早于意图登记")
+            updated = max((action["updated"], when), key=_date_time)
             observed_cost = _int((after or {}).get("actual_cost")) if outcome == "confirmed" else None
             cost = observed_cost if observed_cost is not None else action["cost"]
             self._db.execute(
                 "UPDATE actions SET outcome=?, after=?, detail=?, cost=?, updated=? WHERE id=?",
-                (outcome, _json(after) if after is not None else None, detail, cost, when, ident),
+                (outcome, _json(after) if after is not None else None, detail, cost, updated, ident),
             )
             if outcome == "confirmed":
                 for index, item in enumerate(loot):

@@ -70,12 +70,27 @@ def _switch(a):
 def _close_mark(a, xy, radius=7):
     x, y = xy
     crop = a[y-radius:y+radius+1, x-radius:x+radius+1]
-    if min(crop.shape[:2]) < 10:
+    size = 2 * radius + 1
+    if crop.shape != (size, size, 3):
         return False
-    mask = np.min(crop, axis=2) > 180
-    yy, xx = np.indices(mask.shape)
-    d = abs(abs(xx-radius)-abs(yy-radius))
-    return bool(mask[d <= 2].mean() > .28 and mask[d >= 5].mean() < .36)
+    low, high = crop.min(axis=2), crop.max(axis=2)
+    yy, xx = np.indices(low.shape) - radius
+    distance = abs(abs(xx) - abs(yy))
+    diagonal = distance <= 2
+    arms = [diagonal & (xx * dx >= 3) & (yy * dy >= 3)
+            for dx, dy in ((-1, -1), (-1, 1), (1, -1), (1, 1))]
+    # The normal and hovered strokes have the same shape. Check their color
+    # masks independently so a colored background cannot spoil a white X.
+    for mask in (low > 180, (high >= 205) & (high - low >= 50)):
+        if mask[diagonal].mean() <= .28 or mask[distance >= 5].mean() >= .36:
+            continue
+        _, components = cv2.connectedComponents(mask.astype(np.uint8))
+        center = components[radius-1:radius+2, radius-1:radius+2]
+        if any(label and np.count_nonzero(center == label) >= 3
+               and all(np.count_nonzero(components[arm] == label) >= 2 for arm in arms)
+               for label in np.unique(center)):
+            return True
+    return False
 
 
 @dataclass

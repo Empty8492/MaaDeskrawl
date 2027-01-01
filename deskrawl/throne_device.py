@@ -11,7 +11,7 @@ import psutil
 
 from .device import (USER, Device, Blocked, Toolkit, Win32Controller, Capture, Input,
                      process_id, _move_to_screen)
-from .focus import window_class, pointer
+from .focus import window_class, pointer, manual, system_dialog_open
 
 MAIN = "挂机王座"
 PANEL = "AFK Throne"
@@ -131,6 +131,10 @@ class ThroneDevice:
         for h in list(self.views):
             if h != self.root.hwnd and self.views[h].info != panels.get(h):
                 del self.views[h]
+        # A manually closed panel is no longer a valid lease target. Never
+        # silently redirect an existing lease to a different HWND.
+        if not panels and (self.guard is None or self.guard.owner is not self):
+            self.hwnd = self.root.hwnd
         self._panels = panels
         self._last_check = time.monotonic()
         return panels
@@ -169,6 +173,26 @@ class ThroneDevice:
         self._permission()
         return view
 
+    def transition(self, allowed):
+        """No input while Engine is switching windows. Keep all lease checks except its old HWND."""
+        guard = self.guard
+        if not self.control or guard is None or guard.owner is not self:
+            raise Blocked("王座窗口切换未取得调度权限")
+        h = USER.GetForegroundWindow()
+        if (not guard.quiet() or not guard.permitted(self) or system_dialog_open()
+                or (h and (h not in allowed or process_id(h) != self.pid))):
+            guard.interrupted = True
+            raise Blocked("窗口切换时检测到接管或配置变化，已停止操作")
+        return h
+
+    def _sent(self, xy):
+        # Don't absorb a simultaneous user move or held button into the new idle baseline.
+        self.guard.sent()
+        if (manual() or self.guard.xy != xy or not self.guard.quiet()
+                or not self.guard.permitted(self)):
+            self.guard.interrupted = True
+            raise Blocked("输入期间检测到接管，停止王座操作")
+
     def adopt(self, allowed):
         """Accept only an expected foreground transition following this lease's own action."""
         if not self.control or self.guard is None or self.guard.owner is not self:
@@ -194,16 +218,19 @@ class ThroneDevice:
         if self._panels:
             raise Blocked("王座已有打开的面板，保留现场")
         code = self.KEYS[name]
+        pos = self.guard.xy
         if not view.ctrl.post_key_down(code).wait().succeeded:
             raise Blocked("王座快捷键未确认")
         try:
-            self.guard.sent()
+            self._sent(pos)
             time.sleep(.065)
             if not self.guard.quiet():
                 self.guard.interrupted = True
         finally:
-            view.ctrl.post_key_up(code).wait()
-            self.guard.sent()
+            if not view.ctrl.post_key_up(code).wait().succeeded:
+                self.guard.interrupted = True
+                raise Blocked("王座快捷键释放未确认")
+            self._sent(pos)
 
     def click(self, hwnd, xy, verify, *, on_send=None):
         view = self._check(hwnd)
@@ -214,10 +241,13 @@ class ThroneDevice:
             raise Blocked("王座按钮或面板已变化")
         self._permission()
         _move_to_screen(point.x, point.y)
-        self.guard.sent()
+        self._sent((point.x,point.y))
         time.sleep(.15)
-        if not view.owns(xy) or not verify(view.frame()):
-            raise Blocked("王座按钮被遮挡或已变化")
+        self._permission()
+        if not view.owns(xy):
+            raise Blocked("王座目标点被其他窗口遮挡")
+        if not verify(view.frame()):
+            raise Blocked("王座悬停后的面板或按钮与原图不符")
         self._permission()
         if on_send is not None:
             on_send()
@@ -228,4 +258,4 @@ class ThroneDevice:
         self._permission()
         if not view.ctrl.post_click(*map(int, xy)).wait().succeeded:
             raise Blocked("王座点击结果不明，需核实")
-        self.guard.sent()
+        self._sent((point.x,point.y))

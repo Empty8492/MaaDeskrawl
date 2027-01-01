@@ -45,6 +45,26 @@ class ReportTests(unittest.TestCase):
             "kind": "战败", "level": "8-10", "time": "21:49",
         })
 
+    def test_victory_card_records_only_the_signed_gold_beside_its_valid_duration(self):
+        self.assertEqual(_log_row("23:31 简单9-6通关（3:10.76·+538)"), {
+            "kind": "通关", "level": "简单 9-6", "seconds": 190.76, "gold": 538, "time": "23:31",
+        })
+        diverse = _log_row("20:07 普通 3-10 通关（2:38.12 · ＋1,275 ）")
+        self.assertEqual((diverse["seconds"], diverse["gold"]), (158.12, 1275))
+        for event in (
+            "简单9-7战败（1:32.38·+538）",
+            "简单9-6通关（3:10.76） +538",
+            "简单9-6通关（3:10.76·538）",
+            "简单9-6通关（3:10.76·+53B）",
+            "简单9-6通关（3:70.76·+538）",
+            "简单9-6通关（0:00.00·+538）",
+            "简单9-6通关（3:10.76·+538经验）",
+        ):
+            with self.subTest(event=event):
+                entry = _log_row(f"23:31 {event}")
+                self.assertIsNotNone(entry)
+                self.assertNotIn("gold", entry)
+
     def test_retreat_or_unrelated_failure_does_not_become_a_settlement(self):
         for line in ("21:49 退回简单 8-9", "21:49 合成失败", "21:49 简单 8-10", "21:49 简单 8-10 通关奖励",
                      "21:49 8-5 通关 8-7", "2:50.61 8-9 通关", "24:01 简单 8-10 战败"):

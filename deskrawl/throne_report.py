@@ -33,6 +33,9 @@ _GOLD = (
     re.compile(rf"金币\s*:?\s*\+\s*({_AMOUNT})(?![\d,])"),
     re.compile(rf"\+\s*({_AMOUNT})\s*金币"),
 )
+_VICTORY_GOLD = re.compile(
+    rf"通关\s*\(\s*(?P<duration>{_DURATION.pattern})\s*·\s*\+\s*(?P<gold>{_AMOUNT})\s*\)\s*$"
+)
 _DEATH = re.compile(rf"({_HERO})\s*(?:阵亡|被.+?击倒|被.+?击败|被.+?击杀)|阵亡\s*:?\s*({_HERO})")
 _ATTACKER = re.compile(r"被\s*([^的\s]{2,16})\s*的\s*(.{2,16}?)\s*击(?:倒|败|杀)")
 _DEATH_CARD = re.compile(rf"阵亡\s*:\s*([一-鿿A-Za-z0-9·]{{2,18}})\s*[-−]\s*({_AMOUNT})$")
@@ -69,6 +72,11 @@ def _settlement(body, kinds):
         if (match := pattern.search(body)) and (gold := integer(match[1])) is not None:
             row["gold"] = gold
             break
+    # The native victory log renders its gold as a signed amount next to the duration.
+    if "gold" not in row and "seconds" in row and clock is not None:
+        card = _VICTORY_GOLD.search(body)
+        if card and card.start("duration") == clock.start() and (gold := integer(card["gold"])) is not None:
+            row["gold"] = gold
     return row
 
 
@@ -216,8 +224,12 @@ def _read_logs(gray, reader):
     for start, end in _ink_rows(gray, (19, 99, 50, len(gray) - 18), 20):
         boxes.extend(_log_boxes(gray, start, end))
     texts = _read(gray, boxes, reader, .90)
-    return [row for clock, body in zip(texts[::2], texts[1::2])
+    rows = [row for clock, body in zip(texts[::2], texts[1::2])
             if clock and body and (row := _log_row(f"{clock} {body}")) is not None]
+    if not rows and (boxes or np.count_nonzero(log_body < 145) > 12):
+        # A populated page with unreadable lines is not proof of a reset.
+        return None
+    return rows
 
 
 def _read_battle(gray, reader):
