@@ -41,6 +41,26 @@ def _frame(shell=(-480, 21), *, detail=True, digit=True, go=True):
 
 
 class MapNavigationTests(unittest.TestCase):
+    def test_fractional_inferno_requires_both_registered_anchors(self):
+        frame = _frame()
+        for x, y, w, h, shift in [(218,64,45,18,.5),(167,115,30,16,.375)]:
+            patch = frame[y:y+h,x:x+w]
+            patch[:] = cv2.warpAffine(patch, np.float32([[1,0,-shift],[0,1,-shift]]),
+                                      (w,h),borderMode=cv2.BORDER_REPLICATE)
+        self.assertTrue(analyze(frame)["inferno"])
+        coast = frame.copy()
+        coast[64:69,218:263] = 125
+        self.assertTrue(analyze(coast)["inferno"])
+        coast[70:82,230:251] //= 2
+        self.assertFalse(analyze(coast)["inferno"])
+        for area in (np.s_[64:82,218:263], np.s_[115:131,167:197]):
+            dim = frame.copy()
+            dim[area] //= 2
+            self.assertFalse(analyze(dim)["inferno"])
+            moved = frame.copy()
+            moved[area] = np.roll(moved[area], 3, axis=1)
+            self.assertFalse(analyze(moved)["inferno"])
+
     def test_visually_confirmed_card_and_button_move_with_frame(self):
         frame = _frame(shell=(-456, 56))
         before = frame.copy()

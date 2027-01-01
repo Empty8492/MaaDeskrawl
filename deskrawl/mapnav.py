@@ -131,7 +131,34 @@ def _map_offset(frame: np.ndarray) -> Point | None:
 def _is_inferno(frame: np.ndarray, offset: Point) -> bool:
     icon = _near(frame, "inferno_icon", 0.84, _shift((698, 43), offset))
     label = _near(frame, "inferno_label", 0.88, _shift((647, 94), offset))
-    return icon is not None and label is not None
+    if icon is not None and label is not None:
+        return True
+    # A fractional UI origin changes the fine strokes in both anchors. Only
+    # accept a joint match at their exact locations relative to the map frame.
+    for name, point, raw, smooth in (("inferno_icon", (698, 43), .86, .96),
+                                     ("inferno_label", (647, 94), .85, .97)):
+        ref = _template(name)
+        x, y = _shift(point, offset)
+        if ref is None or min(x, y) < 0:
+            return False
+        h, w = ref.shape
+        patch = frame[y:y+h, x:x+w]
+        if patch.shape != ref.shape:
+            return False
+        if name == "inferno_icon":
+            # The translucent rim picks up the terrain while panning. Check
+            # the lit center of the selected skull, independent of the coast.
+            patch, ref = patch[6:18, 12:33], ref[6:18, 12:33]
+        if abs(patch.mean()-ref.mean()) > 13:
+            return False
+        if not .75 * ref.std() <= patch.std() <= 1.25 * ref.std():
+            return False
+        if cv2.matchTemplate(patch, ref, cv2.TM_CCOEFF_NORMED)[0, 0] < raw:
+            return False
+        a, b = (cv2.GaussianBlur(im, (0, 0), 1.2) for im in (patch, ref))
+        if cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0] < smooth:
+            return False
+    return True
 
 
 def _centered_on_snowtown(frame: np.ndarray, offset: Point) -> bool:
