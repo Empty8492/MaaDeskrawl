@@ -77,3 +77,20 @@ class CounterReading(TestCase):
         reader._ocr.side_effect = [[('12', .83), ('12', .85)], [('2', .99)] * 4]
         self.assertIsNone(harvest.read_quantity(tile, reader))
         reader._ocr.assert_called_once()
+
+    def test_wide_gap_after_narrow_one_preserves_the_whole_badge(self):
+        tile = np.full((45, 45, 3), 25, np.uint8)
+        tile[30:40, 24:28] = badge('1', 4)[:, :, None]
+        for digit in ('0', '3'):
+            with self.subTest(digit=digit):
+                tile[30:40, 32:39] = badge(digit, 7)[:, :, None]
+                self.assertEqual(harvest.read_quantity(tile, self.reader), int('1' + digit))
+
+    def test_wide_gap_requires_agreement_on_the_whole_badge(self):
+        tile = np.full((45, 45, 3), 25, np.uint8)
+        tile[30:40, 24:28] = badge('1', 4)[:, :, None]
+        tile[30:40, 32:39] = badge('3', 7)[:, :, None]
+        reader = Mock()
+        reader._ocr.side_effect = [[('1', .99)] * 2, [('13', .99)] * 2 + [('18', .99)] * 2, [('3', .99)] * 2]
+        self.assertIsNone(harvest.read_quantity(tile, reader))
+        self.assertEqual([len(call.args[0]) for call in reader._ocr.call_args_list], [2, 4])

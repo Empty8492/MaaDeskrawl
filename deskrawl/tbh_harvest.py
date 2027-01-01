@@ -53,6 +53,27 @@ def _retry_single_digit(roi, neutral, anchor, reader):
     return _quantity_ocr((binary, gray), reader, .97, r'[2-9]')
 
 
+def _spaced_badge_masks(neutral, mask, parts, bounds, reader):
+    x, y, right, bottom = bounds
+    if x < 29 or not 3 <= y <= 5 or np.count_nonzero(neutral[y:bottom, x:right] >= 245) < 2:
+        return None
+    # A narrow 1 can leave four columns before the following digit.
+    for left, top, end, base in parts:
+        if x - end != 4 or end - left > 4 or abs(top - y) > 1 or abs(base - bottom) > 1:
+            continue
+        if np.count_nonzero(neutral[top:base, left:end] >= 245) < 2:
+            continue
+        if (neutral[2:15, max(0, left - 8):left] >= 110).any():
+            continue
+        if _quantity_ocr((mask[top:base, left:end] * 255,), reader, .98, r'1') != 1:
+            continue
+        rows = slice(min(top, y) - 1, max(base, bottom))
+        ink = neutral[rows, left:right]
+        gray = np.clip((ink - 85) * 3, 0, 255).astype(np.uint8)
+        return mask[rows, left:right] * 255, gray
+    return None
+
+
 def read_quantity(tile, reader):
     roi = tile[26:42, 3:42].astype(np.int16)
     minimum = roi.min(2)
@@ -75,6 +96,10 @@ def read_quantity(tile, reader):
     for a, c, d, e in sorted(parts, reverse=True):
         if d <= x and x - d <= 3 and abs(e - b) <= 2:
             x, y, b = a, min(y, c), max(b, e)
+    pair = _spaced_badge_masks(neutral, mask, parts, (x, y, r, b), reader)
+    if pair is not None:
+        # A confirmed leading 1 rules out falling back to the last digit alone.
+        return _quantity_ocr(pair, reader, .98, r'1[0-9]')
     value = _quantity_ocr((mask[y:b, x:r] * 255,), reader, .91, r'[1-9]\d{0,6}')
     if value is not None:
         return value
