@@ -29,6 +29,16 @@ def faint_two():
     return number
 
 
+def dim_twin_badge():
+    tile = np.full((45, 45, 3), 25, np.uint8)
+    leading = badge('1', 4)
+    trailing = np.minimum(leading, 244)
+    trailing.flat[int(leading.argmax())] = 255
+    tile[30:40, 24:28] = leading[:, :, None]
+    tile[30:40, 33:37] = trailing[:, :, None]
+    return tile
+
+
 class CounterReading(TestCase):
     @classmethod
     def setUpClass(cls):
@@ -103,3 +113,22 @@ class CounterReading(TestCase):
         reader = Mock()
         reader._ocr.side_effect = [[('1', .99)] * 2, [('17', .99)] * 4]
         self.assertIsNone(harvest.read_quantity(tile, reader))
+
+    def test_dim_narrow_last_one_keeps_confirmed_nine_to_eleven_stack(self):
+        before = np.full((45, 45, 3), 25, np.uint8)
+        before[30:40, 32:39] = badge('9', 7)[:, :, None]
+        after = dim_twin_badge()
+        self.assertEqual(harvest.inventory_changes(((True,), [before]), ((True,), [after]), self.reader),
+                         [dict(slot=1, count=2, stacked=True)])
+
+    def test_dim_twin_disagreement_cannot_fall_back_to_the_last_one(self):
+        for tail, full in (
+            ([('1', .99), ('7', .99)], []),
+            ([('1', .99)] * 2, [('11', .99)] * 2 + [('1', .99)] * 2),
+        ):
+            with self.subTest(tail=tail, full=full):
+                reader = Mock()
+                reader._ocr.side_effect = [[('1', .99)] * 2, tail] + ([full] if full else [])
+                self.assertIsNone(harvest.read_quantity(dim_twin_badge(), reader))
+                self.assertEqual([len(call.args[0]) for call in reader._ocr.call_args_list],
+                                 [2, 2, 4] if full else [2, 2])

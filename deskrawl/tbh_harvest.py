@@ -53,26 +53,37 @@ def _retry_single_digit(roi, neutral, anchor, reader):
     return _quantity_ocr((binary, gray), reader, .97, r'[2-9]')
 
 
-def _spaced_badge_masks(neutral, mask, parts, bounds, reader):
+def _read_spaced_badge(neutral, mask, parts, bounds, reader):
     x, y, right, bottom = bounds
-    if x < 29 or not 3 <= y <= 5 or np.count_nonzero(neutral[y:bottom, x:right] >= 245) < 2:
-        return None
+    if x < 29 or not 3 <= y <= 5:
+        return False, None
+    last_core = np.count_nonzero(neutral[y:bottom, x:right] >= 245)
     # A narrow 1 can leave four columns, or five between two narrow ones.
     for left, top, end, base in parts:
         twin = x - end == 5 and right - x <= 4
         if (x - end != 4 and not twin) or end - left > 4 or abs(top - y) > 1 or abs(base - bottom) > 1:
+            continue
+        if not twin and last_core < 2:
             continue
         if np.count_nonzero(neutral[top:base, left:end] >= 245) < 2:
             continue
         if (neutral[2:15, max(0, left - 8):left] >= 110).any():
             continue
         if _quantity_ocr((mask[top:base, left:end] * 255,), reader, .98, r'1') != 1:
+            if twin and last_core < 2:
+                return True, None
             continue
+        if last_core < 2:
+            # The dim second 1 must agree on its own before checking the complete badge.
+            last_mask = mask[y:bottom, x:right] * 255
+            if last_core != 1 or _quantity_ocr((last_mask,), reader, .98, r'1') != 1:
+                return True, None
         rows = slice(min(top, y) - 1, max(base, bottom))
         ink = neutral[rows, left:right]
         gray = np.clip((ink - 85) * 3, 0, 255).astype(np.uint8)
-        return (mask[rows, left:right] * 255, gray), '11' if twin else r'1[0-9]'
-    return None
+        masks = (mask[rows, left:right] * 255, gray)
+        return True, _quantity_ocr(masks, reader, .98, '11' if twin else r'1[0-9]')
+    return False, None
 
 
 def read_quantity(tile, reader):
@@ -97,11 +108,10 @@ def read_quantity(tile, reader):
     for a, c, d, e in sorted(parts, reverse=True):
         if d <= x and x - d <= 3 and abs(e - b) <= 2:
             x, y, b = a, min(y, c), max(b, e)
-    pair = _spaced_badge_masks(neutral, mask, parts, (x, y, r, b), reader)
-    if pair is not None:
-        # A confirmed leading 1 rules out falling back to the last digit alone.
-        masks, pattern = pair
-        return _quantity_ocr(masks, reader, .98, pattern)
+    spaced, amount = _read_spaced_badge(neutral, mask, parts, (x, y, r, b), reader)
+    if spaced:
+        # An uncertain two-digit badge cannot safely fall back to its last digit.
+        return amount
     value = _quantity_ocr((mask[y:b, x:r] * 255,), reader, .91, r'[1-9]\d{0,6}')
     if value is not None:
         return value
