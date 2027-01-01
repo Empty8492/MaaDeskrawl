@@ -34,6 +34,18 @@ def report_frame(page):
 
 
 class ReportTests(unittest.TestCase):
+    def test_midnight_only_explicit_empty_notice_resets_log(self):
+        frame = report_frame("logs")
+        frame[98:-18, 17:388] = 233
+        for text in ("暂无重要事件", "", "无法识别"):
+            reader = Mock()
+            reader._ocr.side_effect = [reads(*_HEADER), reads("全部", "自动", "成长", "阵亡"), reads(text)]
+            page = read_report(frame, reader)
+            if text == "暂无重要事件":
+                self.assertEqual(page.data["logs"], [])
+            else:
+                self.assertIsNone(page)
+
     def test_settlements_have_explicit_stage_exact_duration_and_confirmed_gold(self):
         self.assertEqual(_log_row("［２１：４９］ 简单 ８－１０ 战败，用时 １：５３．７０"), {
             "kind": "战败", "level": "简单 8-10", "seconds": 113.70, "time": "21:49",
@@ -154,6 +166,15 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(panel.page, "loot")
         self.assertEqual(panel.data["equipment_counts"], {"史诗": 7, "稀有": 35, "优秀": 50, "普通": 69})
         self.assertEqual(panel.point("logs"), (206, 23))
+
+    def test_two_quality_loot_page_after_midnight(self):
+        reader = Mock()
+        reader._ocr.side_effect = [
+            reads(*_HEADER), reads("装备掉落（实色拾取 · 浅色分解）"),
+            reads("稀有", "3拾取", "普通", "1拾取"),
+        ]
+        panel = read_report(report_frame("loot")[:258], reader)
+        self.assertEqual(panel.data["equipment_counts"], {"稀有":3,"普通":1})
 
     def test_click_targets_scale_only_after_the_resized_header_validates(self):
         reader = Mock()

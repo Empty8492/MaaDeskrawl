@@ -226,9 +226,15 @@ def _read_logs(gray, reader):
     texts = _read(gray, boxes, reader, .90)
     rows = [row for clock, body in zip(texts[::2], texts[1::2])
             if clock and body and (row := _log_row(f"{clock} {body}")) is not None]
-    if not rows and (boxes or np.count_nonzero(log_body < 145) > 12):
-        # A populated page with unreadable lines is not proof of a reset.
-        return None
+    if not rows:
+        # At midnight Engine clears the log and shows a centered notice.
+        # A blank capture or unreadable events cannot prove a reset.
+        if boxes:
+            return None
+        mid = 98 + log_body.shape[0] // 2
+        notice, = _read(gray, [(158, mid-12, 248, mid+13)], reader)
+        if norm(notice) != "暂无重要事件":
+            return None
     return rows
 
 
@@ -251,7 +257,9 @@ def _read_battle(gray, reader):
 
 
 def _read_loot(gray, reader):
-    if len(gray) < 281:
+    # Engine sizes this page to the number of quality rows. Just after
+    # midnight the report can contain only one or two visible qualities.
+    if len(gray) < 232:
         return None
     title, = _read(gray, [(13, 151, 142, 169)], reader)
     if not norm(title).startswith("装备掉落"):

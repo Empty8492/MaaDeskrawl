@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from deskrawl.automation import normalized
 from deskrawl.device import Blocked
-from deskrawl.throne_jobs import Jobs
+from deskrawl.throne_jobs import Jobs, _refilled
 from deskrawl.throne_ledger import snapshot
 from deskrawl.throne_panels import Panel
 from deskrawl.throne_worker import ThroneWorker
@@ -62,6 +62,16 @@ class JobsTest(TestCase):
             self.job.perform("开荒")
         self.assertEqual(len(self.calls),1)
 
+    def test_selected_hero_also_gets_a_turn(self):
+        self.job.created=[(9,"heroes")]
+        p=self.skill()
+        p.data["roster"]=["狂战士","圣光祭司"]
+        p.buttons.update({"hero/狂战士":(109,84),"hero/圣光祭司":(109,163)})
+        self.job._read=Mock(side_effect=[p,self.skill(gold=101, level=8)])
+        self.job.perform("开荒")
+        self.assertEqual(self.calls,[(498,655)])
+        self.assertEqual(self.w._detail["next_hero_index"],1)
+
     def test_ambiguous_gold_changes_stay_pending(self):
         self.job.created=[(9,"heroes")]
         self.job._read=Mock(side_effect=[self.skill(),self.skill(gold=111,level=8)])
@@ -70,6 +80,21 @@ class JobsTest(TestCase):
         self.assertEqual(self.w.ledger.pending_action()["outcome"],"review")
         self.assertFalse(self.w.act(False))
         self.assertEqual(len(self.calls),1)
+
+    def test_wait_for_selected_rank_after_animation(self):
+        self.job.created=[(9,"heroes")]
+        def read(h,kind,*,test,stable):
+            obscured=self.skill(gold=101,level=8)
+            obscured.data["skills"]={}
+            self.assertFalse(test(obscured))
+            self.assertFalse(test(self.skill()))
+            settled=self.skill(gold=101,level=8)
+            self.assertTrue(test(settled))
+            return settled
+        self.job._read=read
+        self.job._upgrade(self.skill(),9)
+        self.assertEqual(len(self.calls),1)
+        self.assertFalse(self.w.ledger.pending_action())
 
     def test_floor_budget_breakthrough_and_other_heroes(self):
         self.job.created=[(9,"heroes")]
@@ -82,6 +107,16 @@ class JobsTest(TestCase):
     def nest(self, status, remaining, buttons=None):
         return Panel("pets","nursery",1,dict(nests=[status,"空窝","空窝"],waiting=remaining,
                                             timers=[870] if "14:" in status else []),buttons or {})
+
+    def test_refill_waits_for_the_stock_and_real_countdown(self):
+        old=dict(nests=["空窝","空窝","空窝"],waiting=1)
+        end=dict(nests=["史诗蛋29:44","空窝","空窝"],timers=[1784],waiting=0)
+        self.assertFalse(_refilled(old,old))
+        self.assertFalse(_refilled(old,dict(end,waiting=1)))
+        self.assertFalse(_refilled(old,dict(end,timers=[])))
+        self.assertFalse(_refilled(old,dict(end,nests=["可破壳","空窝","空窝"])))
+        self.assertFalse(_refilled(dict(old,nests=["普通蛋01:03","空窝","空窝"]),end))
+        self.assertTrue(_refilled(old,end))
 
     @patch("deskrawl.throne_panels.pet_icon",return_value=(620,39))
     @patch("deskrawl.throne_jobs.USER")

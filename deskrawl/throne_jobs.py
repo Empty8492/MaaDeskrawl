@@ -16,6 +16,23 @@ def _observed(data, key):
     return value
 
 
+def _refilled(before, after):
+    old, new = _observed(before, "nests"), _observed(after, "nests")
+    if not old or not new or len(old)!=len(new):
+        return False
+    expected = min(old.count("空窝"), before["waiting"])
+    if not expected or after.get("waiting") != before["waiting"]-expected:
+        return False
+    changed = 0
+    for a, b in zip(old, new):
+        if a == b:
+            continue
+        if a != "空窝" or not (b.endswith("蛋") or b == "孵化中"):
+            return False
+        changed += 1
+    return changed == expected and len(after.get("timers", [])) >= expected
+
+
 class Jobs:
     def __init__(self, worker):
         self.w, self.dev = worker, worker.dev
@@ -266,7 +283,7 @@ class Jobs:
                                 test=lambda x:x.page=="result" and "register" in x.buttons,
                                 stable=("pet","quality","new"))
             self._click(result,"register",fields=("pet","quality","new"))
-            end = self._nursery(h)
+            end = self._nursery(h,lambda data:data["nests"][index]=="空窝")
             if end.data["nests"][index]!="空窝":
                 raise Blocked("尚未确认指定蛋窝清空")
             pet = result.data
@@ -280,11 +297,8 @@ class Jobs:
             count = min(empty,before["waiting"])
             self._click(p,"refill",fields=("waiting","nests"),
                         intent=("补窝","育蛋棚",dict(nests=before["nests"],waiting=before["waiting"]),0))
-            p = self._nursery(h)
-            if (p.data["waiting"]!=before["waiting"]-count or
-                    p.data["nests"].count("空窝")!=empty-count or
-                    any(b=="空窝" and a!="空窝" and "蛋" not in a and not a.startswith("孵化中")
-                        for b,a in zip(before["nests"],p.data["nests"]))):
+            p = self._nursery(h,lambda data:_refilled(before,data))
+            if not _refilled(before,p.data):
                 raise Blocked("补窝后库存和计时未能匹配")
             self._confirm(p.data,f"已补入 {count} 枚蛋")
         if "可破壳" in p.data["nests"]:
@@ -293,8 +307,10 @@ class Jobs:
             self.w._due["育蛋"] = time.time()+max(8,min(p.data["timers"])+2)
         self.w._details(checked_育蛋={"session":self.w.session,"next":self.w._due["育蛋"]})
 
-    def _nursery(self,h):
-        p = self._read(h,"pets",test=lambda x:x.page=="nursery" and "待核" not in x.data["nests"],
+    def _nursery(self,h,expected=None):
+        p = self._read(h,"pets",test=lambda x:(
+                       x.page=="nursery" and "待核" not in x.data["nests"]
+                       and (expected is None or expected(x.data))),
                        stable=("waiting","nests"))
         self.w.accept(p)
         return p
@@ -305,20 +321,19 @@ class Jobs:
         self.w.accept(p)
         if p.page!="skills":
             raise Blocked("英雄页不是技能页，保持当前选择")
-        # Read one additional, verified active hero per visit. Never select
-        # an unowned hero, transfer levels or change the formation.
+        # Include the original selection in the rotation. Otherwise restoring
+        # that tab at the end of every visit permanently skips one active hero.
         initial = p.data["hero"]
         roster = p.data.get("roster",[])
         candidates = [name for name in roster if "hero/"+name in p.buttons]
         selected = None
         if initial in candidates and len(candidates)>1:
             index = self.w._detail.get("next_hero_index", 0) % len(candidates)
-            if candidates[index]==initial:
-                index=(index+1) % len(candidates)
-            selected = candidates[index]
-            self._click(p,"hero/"+selected,fields=("hero","roster"))
-            p = self._read(h,"heroes",test=lambda q:q.data.get("hero")==selected,stable=("hero","skills"))
-            self.w.accept(p)
+            if candidates[index]!=initial:
+                selected = candidates[index]
+                self._click(p,"hero/"+selected,fields=("hero","roster"))
+                p = self._read(h,"heroes",test=lambda q:q.data.get("hero")==selected,stable=("hero","skills"))
+                self.w.accept(p)
             self.w._details(next_hero_index=(index+1)%len(candidates))
         self._upgrade(p,h)
         if selected and "hero/"+initial in p.buttons and self.receipt is None:
@@ -340,7 +355,12 @@ class Jobs:
             return
         self._click(p,"skill/"+key,fields=("hero","skills","gold"),
                     intent=("技能升级",key,dict(hero=hero,gold=gold,**before),price))
-        q = self._read(h,"heroes",test=lambda x:x.data.get("hero")==hero,stable=("skills","gold"))
+        # The upgrade animation briefly obscures the selected rank. Repeated
+        # partial pages are not evidence that the paid operation failed.
+        q = self._read(h,"heroes",test=lambda x:(
+            x.data.get("hero")==hero and
+            x.data.get("skills",{}).get(key,{}).get("level")==before["level"]+1 and
+            x.data.get("gold") is not None),stable=("skills","gold"))
         other = q.data.get("skills",{}).get(key,{})
         if other.get("level")!=before["level"]+1 or q.data.get("gold")!=gold-price:
             raise Blocked("技能级别或金币变化待核，停止后续消费")

@@ -13,9 +13,12 @@ import numpy as np
 from .automation import ROOT, stamp
 from .device import Blocked
 from .lootreader import LootReader
-from .throne_ledger import Ledger, snapshot
+from .throne_ledger import Ledger, _next_level, snapshot
 from .throne_panels import Panels
 from .throne_vision import BattleVision
+
+
+_BANNER_WINDOW = 6.5
 
 
 def _instant(value):
@@ -34,8 +37,9 @@ class ThroneWorker:
         self.panels = panels or Panels(reader)
         self.state = {"phase": "等待王座战场", "frame_stale": True, "hold": False}
         self.ledger = self.session = None
-        self._level = self._follower = self._banner = None
-        self._last_banner = self._last_frame = self._last_sample = self._last_panel = 0
+        self._level = self._follower = self._last_full_level = None
+        self._last_frame = self._last_sample = self._last_panel = 0
+        self._clear_banner()
         self._last_motion = time.monotonic()
         self._sample = None
         self._open = False
@@ -69,6 +73,8 @@ class ThroneWorker:
         self.ledger = Ledger(self.folder, session)
         self.started = time.time()
         self._first = True
+        self._last_full_level = None
+        self._clear_banner()
         book = snapshot(self.folder)
         self._stall = book.get("stall")
         self.state["last_result_at"] = book.get("last_result_at")
@@ -140,29 +146,56 @@ class ThroneWorker:
             if row["kind"] == "通关":
                 self._alerted.discard(row["level"])
 
+    def _clear_banner(self):
+        self._banner = self._initial_banner = None
+        self._last_banner = self._banner_frames = 0
+        self._banner_confirmed = False
+        if self.ledger is not None:
+            self.ledger.observe_banner(None)
+
     def _result_banner(self, banner, level, now):
-        # The card slides left as the next stage begins. Keep previously visible
-        # fields only while the same card is continuously present.
         if not banner or not banner.get("level") or banner.get("kind") not in ("通关","战败"):
-            if now - self._last_banner > 6.5:
-                self._banner = None
-                self.ledger.observe_banner(None)
             return
         row = {k:v for k,v in banner.items() if v is not None}
+        if row["kind"] == "通关" and level != row["level"] and not _next_level(row["level"], level):
+            self._clear_banner()
+            return
         old = self._banner
-        if (old and now - self._last_banner <= 6.5 and
+        same = (old and now - self._last_banner <= _BANNER_WINDOW and
                 all(old.get(k)==row.get(k) for k in ("kind","level")) and
-                not any(k in old and k in row and old[k]!=row[k] for k in ("seconds","gold"))):
+                not any(k in old and k in row and old[k]!=row[k] for k in ("seconds","gold")))
+        if same:
             row = {**old, **row}
+        else:
+            self._banner_confirmed = False
+        if same and old.get("seconds") and old.get("gold") == row.get("gold"):
+            self._banner_frames += 1
+        else:
+            self._banner_frames = 1 if row.get("seconds") else 0
         self._last_banner, self._banner = now, row
         if not row.get("seconds") and row.get("detail")=="战斗失败":
             # Death of a single character is not this screen-wide outcome.
             self.state["result_hint"] = row["level"]+" 战败，等战报核对用时"
         if self._first:
             self._initial_banner = row["kind"], row["level"]
-        if getattr(self, "_initial_banner", None) == (row["kind"],row["level"]):
+        if self._initial_banner == (row["kind"],row["level"]):
             return
-        if level:
+        results = self.ledger.observe_banner(row, current_level=level)
+        self._banner_confirmed |= bool(results)
+        self._results(results)
+
+    def _confirm_cached_win(self, level, previous_level):
+        row = self._banner
+        if not row or row["kind"] != "通关" or level == row["level"]:
+            return
+        if not _next_level(row["level"], level):
+            self._clear_banner()
+            return
+        # Both sign frames were already observed and handed to the ledger.
+        # Only the independently confirmed stage transition was still missing.
+        if (previous_level == level and self._banner_frames >= 2 and row.get("seconds")
+                and not self._banner_confirmed and self._initial_banner != (row["kind"], row["level"])):
+            self._banner_confirmed = True
             self._results(self.ledger.observe_banner(row, current_level=level))
 
     def _movement(self, frame, now):
@@ -178,9 +211,13 @@ class ThroneWorker:
         now = time.monotonic()
         seen = self.vision.read(frame)
         level = getattr(seen, "level", None)
-        if not level or now-self._last_frame > 8:
+        stale = now-self._last_frame > 8
+        if stale:
+            self._clear_banner()
+            self._first = True
+        if not level or stale:
             self._has_battle = False
-            self._level = self._follower = None
+            self._level = self._follower = self._last_full_level = None
             self._task = None
         if not level:
             self.state.update(phase="等待有效画面", frame_stale=True, next_at=None, next_kind=None,
@@ -198,15 +235,22 @@ class ThroneWorker:
             self._has_battle = False
             self._level = level
             self._last_motion = now
-        if not seen.banner and now-self._last_banner > 6.5:
-            self._initial_banner = None
-        banner = seen.banner
-        if (not banner and self._banner and getattr(seen,"banner_visible",False)
-                and getattr(seen,"banner_level",None)==self._banner["level"]
-                and now-self._last_banner<=6.5):
-            banner = self._banner
-        self._result_banner(banner, level, now)
-        self._first = False
+        if self._banner is not None and now-self._last_banner > _BANNER_WINDOW:
+            self._clear_banner()
+        partial = getattr(seen,"partial",False)
+        if partial:
+            self._last_full_level = None
+        else:
+            banner = seen.banner
+            if (not banner and self._banner and getattr(seen,"banner_visible",False)
+                    and getattr(seen,"banner_level",None)==self._banner["level"]):
+                banner = self._banner
+            if banner:
+                self._result_banner(banner, level, now)
+            else:
+                self._confirm_cached_win(level, self._last_full_level)
+            self._last_full_level = level
+            self._first = False
         if seen.first_clear and self._detail.get("first_clear_hint") != seen.first_clear:
             self._details(first_clear_hint=seen.first_clear)
         pair = (seen.follower, seen.follower_capacity)
@@ -224,7 +268,7 @@ class ThroneWorker:
             self._last_panel = now
             self._passive_panels()
         self._plan()
-        if getattr(seen,"partial",False):
+        if partial:
             self._task = None
             self.state.update(phase="战场部分可见",detail="仅记录可见区域，暂不请求前台",next_at=None,next_kind=None)
 

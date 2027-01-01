@@ -70,6 +70,60 @@ class ThroneWorkflow(TestCase):
         self.assertTrue(self.w.state["frame_stale"])
         self.assertFalse(self.w.priority())
 
+    def test_cached_win_waits_for_two_consecutive_next_stage_frames(self):
+        self.sample()
+        sign = dict(level="简单 9-4", kind="通关", seconds=186.15, gold=535)
+        self.sample(banner=sign)
+        self.sample(banner_visible=True, banner_level=sign["level"])
+        self.sample(5)
+        self.assertEqual(snapshot(self.path)["wins"], 0)
+        self.sample(5, partial=True)
+        self.sample(5)
+        self.assertEqual(snapshot(self.path)["wins"], 0)
+        self.sample(5)
+        self.sample(5)
+        book = snapshot(self.path)
+        self.assertEqual((book["wins"], book["losses"]), (1, 0))
+        self.assertEqual((book["runs"][0]["seconds"], book["runs"][0]["gold"]), (186.15, 535))
+
+    def test_one_timed_banner_does_not_confirm_on_stage_change(self):
+        self.sample()
+        self.sample(banner=dict(level="简单 9-4", kind="通关"))
+        self.sample(banner=dict(level="简单 9-4", kind="通关", seconds=186.15))
+        self.sample(5, banner=dict(level="简单 9-4", kind="阵亡"))
+        self.sample(5)
+        self.sample(5)
+        self.assertEqual(snapshot(self.path)["wins"], 0)
+
+    def test_cached_win_is_discarded_after_an_unrelated_stage(self):
+        self.sample()
+        sign = dict(level="简单 9-4", kind="通关", seconds=186.15, gold=535)
+        self.sample(banner=sign)
+        self.sample(banner=sign)
+        self.sample(6)
+        self.sample(5)
+        self.sample(5)
+        self.assertEqual(snapshot(self.path)["wins"], 0)
+
+    def test_cached_win_expires_and_does_not_survive_rebind(self):
+        sign = dict(level="简单 9-4", kind="通关", seconds=186.15, gold=535)
+        with patch("deskrawl.throne_worker.time.monotonic", return_value=100) as clock:
+            self.sample()
+            self.sample(banner=sign)
+            self.sample(banner=sign)
+            clock.return_value = 107
+            self.sample(5)
+            self.sample(5)
+            self.assertEqual(snapshot(self.path)["wins"], 0)
+
+            self.sample()
+            self.sample(banner=sign)
+            self.sample(banner=sign)
+            self.w.configure(normalized({}), "rebound")
+            self.sample(5)
+            self.sample(5)
+            self.assertEqual(snapshot(self.path)["wins"], 0)
+
     def test_old_banner_at_bind_never_counts(self):
         row=dict(level="简单 9-3",kind="通关",seconds=90)
         for _ in range(4):
