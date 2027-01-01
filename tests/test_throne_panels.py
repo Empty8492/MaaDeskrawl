@@ -49,6 +49,13 @@ class HeroRosterTests(unittest.TestCase):
                 self.assertEqual(panel.data["roster"], [])
                 self.assertEqual(set(panel.buttons), {"close"})
 
+    def test_red_roster_notice_is_not_an_unlock_or_skill_target(self):
+        self.frame[59:77,38:195] = (53,57,229)
+        self.replies(("上方4位",))
+        panel=self.panels.identify(self.frame)
+        self.assertEqual(panel.data["roster_above"],4)
+        self.assertEqual(set(panel.buttons),{"close"})
+
     def test_hint_crop_avoids_the_overlapping_hero_name(self):
         self.frame[59:77,38:195] = (55, 210, 240)
         self.frame[73:76,96:148] = (25, 33, 43)

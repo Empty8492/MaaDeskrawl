@@ -355,12 +355,18 @@ class Jobs:
         if p.page!="skills":
             raise Blocked("英雄页不是技能页，保持当前选择")
         initial = p.data["hero"]
-        if p.data.get("roster_above"):
+        # Engine may move only one row per wheel event. A second event
+        # requires positive visual progress, never a blind retry.
+        while p.data.get("roster_above") in (1,2,3,4):
+            above = p.data["roster_above"]
             self.dev.scroll_heroes_up(h,self.w.panels)
             p = self._read(h,"heroes",test=lambda q:q.page=="skills" and
                            q.data.get("hero")==initial and
-                           not q.data.get("roster_above") and len(q.data.get("roster",[]))==4,
-                           stable=("hero","roster","skills"))
+                           (0<q.data.get("roster_above",0)<above or
+                            (not q.data.get("roster_above") and len(q.data.get("roster",[]))==4)),
+                           stable=("hero","roster","roster_above","skills"))
+            if p.data.get("roster_above",0)>=above:
+                raise Blocked("滚动后未确认名单向上移动，停止本轮操作")
             self.w.accept(p)
         # Include the original selection in the rotation. Otherwise restoring
         # that tab at the end of every visit permanently skips one active hero.

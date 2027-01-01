@@ -323,7 +323,10 @@ class Panels:
             return True
         p.page = "skills"
         rows = []
-        if _yellow(a[59:77,38:195]) > .60:
+        strip = a[59:77,38:195]
+        # A newly unlocked skill changes the roster notice from gold to red.
+        red = cv2.inRange(strip, (25,25,200), (90,90,255))
+        if _yellow(strip) > .60 or cv2.countNonZero(red) > red.size*.60:
             # The first visible hero name can overlap the lower edge of this
             # banner. The upper strokes above that overlap still read the
             # complete prompt without admitting the name or the arrow.

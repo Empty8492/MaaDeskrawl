@@ -83,6 +83,30 @@ class JobsTest(TestCase):
         self.assertFalse(self.calls)
         self.assertFalse(self.w.ledger.pending_action())
 
+    def test_wheel_follows_each_confirmed_decrease_and_stops_if_unchanged(self):
+        def partial(n):
+            p=self.skill()
+            p.buttons.clear()
+            p.data.update(roster_above=n,roster=[])
+            return p
+        self.job.created=[(9,"heroes")]
+        self.job._read=Mock(side_effect=[partial(4),partial(3),partial(2),partial(2)])
+        with self.assertRaises(Blocked):
+            self.job.perform("开荒")
+        self.assertEqual(self.dev.scroll_heroes_up.call_count,3)
+        self.assertFalse(self.calls)
+        self.assertIsNone(self.w.ledger.pending_action())
+
+    def test_reaching_roster_top_does_not_trigger_extra_wheel_events(self):
+        a=self.skill()
+        a.data.update(roster_above=1,roster=[])
+        self.job.created=[(9,"heroes")]
+        self.job._read=Mock(side_effect=[a,self.skill(),self.skill(level=8,gold=101)])
+        self.job.perform("开荒")
+        self.assertEqual(self.dev.scroll_heroes_up.call_count,1)
+        self.assertEqual(len(self.calls),1)
+        self.assertFalse(self.w.ledger.pending_action())
+
     def test_ambiguous_gold_changes_stay_pending(self):
         self.job.created=[(9,"heroes")]
         self.job._read=Mock(side_effect=[self.skill(),self.skill(gold=111,level=8)])
