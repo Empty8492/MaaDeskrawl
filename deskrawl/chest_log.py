@@ -86,14 +86,26 @@ def _overlap(old,new):
                  if all(_same(a,b) for a,b in zip(old[-n:],new[:n]))),0)
 
 
-def _vertical_drift(a,b,*,mean_limit=2.6):
+def _vertical_drift(a,b,*,mean_limit=2.6,check_icons=False):
     """Estimate the common subpixel scroll from the vertical text gradient."""
     if a.shape!=(18,297,3) or b.shape!=a.shape:
         return None
     source=a.astype(np.float32)
     delta=b.astype(np.float32)-source
-    if np.abs(delta).max()>34 or np.abs(delta).max(axis=2).mean()>mean_limit:
+    peaks=np.abs(delta).max(axis=2)
+    if peaks.mean()>mean_limit:
         return None
+    if peaks.max()>34:
+        # Only a separately corroborated pickup may tolerate a single
+        # antialiased edge. A stroke or a flat-region change is not drift.
+        if not check_icons or peaks.max()>40 or np.count_nonzero(peaks>34)!=1:
+            return None
+        y,x=np.unravel_index(peaks.argmax(),peaks.shape)
+        if not 0<y<a.shape[0]-1:
+            return None
+        gradient=source[y+1,x]-source[y-1,x]
+        if np.abs(gradient).max()<80 or not np.all(gradient*delta[y,x]>0):
+            return None
     # Antialiasing redistributes ink vertically. A changed stroke need not
     # be bright, but leaves a local difference even after vertical averaging.
     if np.abs(cv2.blur(delta,(1,5),borderType=cv2.BORDER_CONSTANT)).max()>10:
@@ -232,7 +244,7 @@ def pickup_tail(frames,reader):
     offsets=[]
     for a,b in zip(old[-2:],new[:2]):
         ink=np.abs(a[2:15].astype(np.int16)-runreader._ROW_BACKGROUND).max(axis=2)>=50
-        v=_vertical_drift(a,b,mean_limit=3)
+        v=_vertical_drift(a,b,mean_limit=3,check_icons=True)
         if ink.any(axis=0).sum()<150 or v is None or not .02<=v<=.10:
             return []
         offsets.append(v)

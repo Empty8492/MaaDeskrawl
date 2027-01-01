@@ -204,6 +204,21 @@ class ReplayLogTests(TestCase):
         changed[5:12,98:101,1]+=22
         self.assertIsNone(log._new_rows(before,moved[:2]+(changed,)+moved[3:]))
 
+    def test_pickup_accepts_only_one_strong_pixel_aligned_with_the_scroll(self):
+        old=np.full((18,297,3),60,np.uint8)
+        old[4:7,40:220]=180
+        moved=cv2.addWeighted(old,.90,np.roll(old,-1,axis=0),.10,0)
+        moved[6,144]=143
+        self.assertIsNone(log._vertical_drift(old,moved))
+        self.assertIsNotNone(log._vertical_drift(old,moved,check_icons=True))
+        for y,x,value in ((6,145,143),(6,144,217),(6,144,139)):
+            changed=moved.copy()
+            changed[y,x]=value
+            self.assertIsNone(log._vertical_drift(old,changed,check_icons=True))
+        moved[6,144]=168
+        moved[10,144]=97
+        self.assertIsNone(log._vertical_drift(old,moved,check_icons=True))
+
     def test_two_long_anchors_require_stable_tail_and_separate_icon_check(self):
         rows=log._rows(self._native_crop([1,2,3,4,5,6,7]))
         def dense(label):
