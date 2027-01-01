@@ -57,9 +57,10 @@ def _spaced_badge_masks(neutral, mask, parts, bounds, reader):
     x, y, right, bottom = bounds
     if x < 29 or not 3 <= y <= 5 or np.count_nonzero(neutral[y:bottom, x:right] >= 245) < 2:
         return None
-    # A narrow 1 can leave four columns before the following digit.
+    # A narrow 1 can leave four columns, or five between two narrow ones.
     for left, top, end, base in parts:
-        if x - end != 4 or end - left > 4 or abs(top - y) > 1 or abs(base - bottom) > 1:
+        twin = x - end == 5 and right - x <= 4
+        if (x - end != 4 and not twin) or end - left > 4 or abs(top - y) > 1 or abs(base - bottom) > 1:
             continue
         if np.count_nonzero(neutral[top:base, left:end] >= 245) < 2:
             continue
@@ -70,7 +71,7 @@ def _spaced_badge_masks(neutral, mask, parts, bounds, reader):
         rows = slice(min(top, y) - 1, max(base, bottom))
         ink = neutral[rows, left:right]
         gray = np.clip((ink - 85) * 3, 0, 255).astype(np.uint8)
-        return mask[rows, left:right] * 255, gray
+        return (mask[rows, left:right] * 255, gray), '11' if twin else r'1[0-9]'
     return None
 
 
@@ -99,7 +100,8 @@ def read_quantity(tile, reader):
     pair = _spaced_badge_masks(neutral, mask, parts, (x, y, r, b), reader)
     if pair is not None:
         # A confirmed leading 1 rules out falling back to the last digit alone.
-        return _quantity_ocr(pair, reader, .98, r'1[0-9]')
+        masks, pattern = pair
+        return _quantity_ocr(masks, reader, .98, pattern)
     value = _quantity_ocr((mask[y:b, x:r] * 255,), reader, .91, r'[1-9]\d{0,6}')
     if value is not None:
         return value

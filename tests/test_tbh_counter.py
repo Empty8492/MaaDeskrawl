@@ -94,3 +94,12 @@ class CounterReading(TestCase):
         reader._ocr.side_effect = [[('1', .99)] * 2, [('13', .99)] * 2 + [('18', .99)] * 2, [('3', .99)] * 2]
         self.assertIsNone(harvest.read_quantity(tile, reader))
         self.assertEqual([len(call.args[0]) for call in reader._ocr.call_args_list], [2, 4])
+
+    def test_pair_of_ones_keeps_five_pixel_gap(self):
+        tile = np.full((45, 45, 3), 25, np.uint8)
+        for x in (24, 33):
+            tile[30:40, x:x+4] = badge('1', 4)[:, :, None]
+        self.assertEqual(harvest.read_quantity(tile, self.reader), 11)
+        reader = Mock()
+        reader._ocr.side_effect = [[('1', .99)] * 2, [('17', .99)] * 4]
+        self.assertIsNone(harvest.read_quantity(tile, reader))
