@@ -125,7 +125,14 @@ def _map_offset(frame: np.ndarray) -> Point | None:
     offset = _shift(realm, (-1231, -577))
     close = _near(frame, "map_close", 0.90, _shift((1358, 28), offset))
     corner = _near(frame, "map_corner", 0.88, _shift((532, 22), offset))
-    return offset if close is not None and corner is not None else None
+    if close is not None and corner is not None:
+        return offset
+    # A pin tooltip may partly hide the title. Register both ends of the
+    # frame against the realm, without inferring the map from the pin alone.
+    if (_registered(frame,_template("map_close"),_shift((1358,28),offset),.94)
+            and _registered(frame,_template("map_corner"),_shift((532,22),offset),.88)):
+        return offset
+    return None
 
 
 def _is_inferno(frame: np.ndarray, offset: Point) -> bool:
@@ -191,6 +198,47 @@ def _extra_title_text(frame: np.ndarray, title: Point, digit: Point, white: bool
     return False
 
 
+def _registered(gray, ref, point, minimum, *, smooth=False):
+    """Match a small label at subpixel precision, within one native pixel."""
+    x, y = point
+    if ref is None or min(x,y) < 3:
+        return False
+    h,w = ref.shape
+    patch = gray[y-3:y+h+3,x-3:x+w+3]
+    if patch.shape != (h+6,w+6):
+        return False
+    area, glyph = (cv2.resize(im, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+                   for im in (patch,ref))
+    if smooth:
+        area, glyph = (cv2.GaussianBlur(im,(0,0),4) for im in (area,glyph))
+    scores = cv2.matchTemplate(area,glyph,cv2.TM_CCOEFF_NORMED)
+    return bool(scores[8:17,8:17].max() >= minimum)
+
+
+def _compact_banner(gray: np.ndarray, region: Rect) -> Point | None:
+    # The banner can obscure the corner as well as the first eight rows.
+    # Require four independent labels in the layout of the selected card.
+    left, top, _, _ = region
+    enemy = _find(gray,"detail_enemy",.84,(left,top+60,left+616,top+92))
+    if not enemy:
+        return None
+    x,y = _shift(enemy,(-3,-52))
+    if not (left+452 <= x <= left+488 and y == top+16
+            and _near(gray,"world_map",.90,(left+371,top-12),(2,2))):
+        return None
+    # The exposed right edge still shows both horizontal trim lines.
+    trim = gray[y-9:y+2,x+134:x+160]
+    if trim.shape != (11,26) or not (trim[0].mean()>125 and trim[3].mean()<60
+                                     and trim[4].mean()>120 and trim[5].mean()<45):
+        return None
+    for name,dx,dy,cut,score in (("gray_crown_name",0,0,8,.95), ("stage_four",82,2,6,.96),
+                                 ("detail_enemy",3,52,0,.94), ("special_drops",12,253,0,.95)):
+        ref = _template(name)
+        if ref is None or not _registered(gray,ref[cut:],(x+dx,y+dy+cut),score):
+            return None
+    return x,y
+
+
 def _under_banner(gray: np.ndarray, region: Rect) -> Point | None:
     """At the upper map edge the World Map banner covers 8 title rows."""
     left, top, _, _ = region
@@ -223,8 +271,15 @@ def _gray4_title(frame: np.ndarray, gray: np.ndarray, region: Rect, *, hover: bo
     )
     title = _find(gray, name, 0.91, region)
     digit = _near(gray, number, 0.94, _shift(title, digit_offset), (9, 2)) if title else None
+    if title and not hover and not digit:
+        point = _shift(title, digit_offset)
+        if (_registered(gray,_template(name),title,.96)
+                and _registered(gray,_template(number),point,.97)
+                and _registered(gray,_template("detail_enemy"),_shift(title,(3,52)),.94)
+                and _registered(gray,_template("special_drops"),_shift(title,(12,253)),.95)):
+            digit = point
     if not hover and digit is None:
-        title = _under_banner(gray, region)
+        title = _under_banner(gray, region) or _compact_banner(gray, region)
         digit = _shift(title, digit_offset) if title else None
     if title is None or digit is None or _extra_title_text(frame, title, digit, hover):
         return None
@@ -276,11 +331,25 @@ def _active_button(frame: np.ndarray, gray: np.ndarray, title: Point) -> Point |
         patch = gray[y - 1:y - 1 + big.shape[0], x - 1:x - 1 + big.shape[1]]
         if (patch.shape != big.shape or cv2.matchTemplate(patch, big, cv2.TM_CCOEFF_NORMED)[0, 0] < .94
                 or not _near(gray, "go_corner", .90, (x - 91, y - 8), (2, 2))):
-            return None
+            small = cv2.resize(ref, None, fx=1.02, fy=1.02, interpolation=cv2.INTER_CUBIC)
+            trim = _template("go_corner")
+            if (trim is None or not _registered(gray,small,(x,y-1),.96)
+                    or not _registered(gray,trim,(x-91,y-8),.96,smooth=True)
+                    or not _registered(gray,cv2.flip(trim,1),(x+116,y-8),.96,smooth=True)):
+                return None
         button = x, y
     corner = _near(gray, "go_corner", 0.84, _shift(button, (-89, -7)), (5, 4))
     if corner is None:
-        return None
+        ref = _template("go_corner")
+        if ref is None:
+            return None
+        # At the wider position the ends move apart while the center stays
+        # fixed. Never mix the left corner of one size with another size.
+        right = cv2.flip(ref,1)
+        if not any(_registered(gray,ref,_shift(button,(-89-pad,-7)),.94,smooth=True)
+                   and _registered(gray,right,_shift(button,(114+pad,-7)),.92,smooth=True)
+                   for pad in (0,2)):
+            return None
     x, y = button
     blue, green, red = cv2.split(frame[y:y + 28, x:x + 48])
     gold = (red >= 170) & (green >= 135) & (blue < 0.6 * green)
@@ -352,7 +421,8 @@ def analyze(frame: np.ndarray) -> MapObservation:
         card = _near(gray, "card_corner", 0.86, _shift(title, (101, -9)), (8, 4))
         enemy = _near(gray, "detail_enemy", 0.86, _shift(title, (3, 52)))
         special_drops = _near(gray, "special_drops", 0.86, _shift(title, (12, 253)), (8, 7))
-        if (card is not None or enemy is not None) and special_drops is not None:
+        if (card is not None or enemy is not None or _registered(
+                gray,_template("detail_enemy"),_shift(title,(3,52)),.94)) and special_drops is not None:
             result["gray4"] = True
             result["go"] = _active_button(frame, gray, title)
 

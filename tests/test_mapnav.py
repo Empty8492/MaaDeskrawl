@@ -112,6 +112,37 @@ class MapNavigationTests(unittest.TestCase):
         _paste(frame, "stage_four", x + 97, y + 2)
         self.assertFalse(analyze(frame)["gray4"])
 
+    def test_banner_over_corner_requires_remaining_trim_and_all_four_labels(self):
+        frame = _frame(detail=False)
+        x,y = 524,58
+        for name,dx,dy in (("gray_crown_name",0,0), ("stage_four",82,2),
+                           ("detail_enemy",3,52), ("special_drops",12,253),
+                           ("go_label",23,336), ("go_corner",-66,329)):
+            _paste(frame,name,x+dx,y+dy)
+        frame[y:y+8,x-46:x+96]=0
+        frame[y-9:y+2,x+134:x+160]=0
+        frame[[y-9,y-5],x+134:x+160]=160
+        self.assertEqual(analyze(frame)["go"],(x+47,y+350))
+        for dx,dy in ((0,8),(82,8),(3,52),(12,253),(134,-9)):
+            missing=frame.copy()
+            missing[y+dy:y+dy+18,x+dx:x+dx+39]=0
+            self.assertFalse(analyze(missing)["gray4"])
+
+    def test_fractional_digit_still_requires_complete_card(self):
+        from deskrawl import mapnav
+        from unittest.mock import patch
+        frame = _frame()
+        _paste(frame,"detail_enemy",286,185)
+        near = mapnav._near
+        def no_integer_digit(gray,name,*args):
+            return None if name=="stage_four" else near(gray,name,*args)
+        with patch.object(mapnav,"_near",side_effect=no_integer_digit):
+            self.assertEqual(analyze(frame)["go"], (330,483))
+            for x,y in ((365,135),(286,185),(295,386)):
+                missing=frame.copy()
+                missing[y:y+22,x:x+38]=0
+                self.assertIsNone(analyze(missing)["go"])
+
     def test_hover_scale_preserves_the_verified_go_position(self):
         frame = _frame(go=False)
         _paste(frame, "go_corner", 215, 461)
@@ -122,6 +153,30 @@ class MapNavigationTests(unittest.TestCase):
         self.assertEqual(analyze(frame)["go"], (330, 483))
         frame[461:474, 215:239] = 0
         self.assertIsNone(analyze(frame)["go"])
+
+    def test_small_hover_keeps_center_and_needs_both_corners(self):
+        from deskrawl import mapnav
+        from unittest.mock import patch
+        frame = _frame(go=False)
+        label = cv2.imdecode(np.fromfile(_ASSETS / "go_label.png", dtype=np.uint8), 1)
+        hover = cv2.resize(label, None, fx=1.02, fy=1.02, interpolation=cv2.INTER_CUBIC)
+        h,w = hover.shape[:2]
+        frame[468:468+h,306:306+w] = hover
+        _paste(frame,"go_corner",215,461)
+        corner = cv2.copyMakeBorder(frame[461:474,215:238],3,3,3,3,cv2.BORDER_REPLICATE)
+        frame[458:477,212:241] = corner
+        frame[458:477,419:448] = cv2.flip(corner,1)
+        near = mapnav._near
+        def without_unscaled_label(gray,name,*args):
+            if name=="go_label":
+                return None
+            return near(gray,name,*args)
+        with patch.object(mapnav,"_near",side_effect=without_unscaled_label):
+            self.assertEqual(analyze(frame)["go"], (330,483))
+            for x in (215,422):
+                missing=frame.copy()
+                missing[461:474,x:x+23]=0
+                self.assertIsNone(analyze(missing)["go"])
 
     def test_button_evidence_is_required_separately(self):
         missing = _frame(go=False)
@@ -216,6 +271,21 @@ class MapNavigationTests(unittest.TestCase):
                 missing=frame.copy()
                 missing[y:y+18,x:x+30]=0
                 self.assertFalse(analyze(missing)["hover4"])
+
+    def test_realm_recovers_fractional_frame_only_with_both_anchors(self):
+        from deskrawl import mapnav
+        frame = _frame(detail=False)
+        frame[30:62,420:539]=0
+        for x,y,name in ((878,49,"map_close"),(52,43,"map_corner")):
+            h,w = mapnav._template(name).shape
+            area=frame[y:y+h,x:x+w]
+            area[:] = cv2.warpAffine(area,np.float32([[1,0,.4],[0,1,-.4]]),(w,h),
+                                     flags=cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE)
+        self.assertTrue(analyze(frame)["map"])
+        for x,y in ((878,49),(52,43),(751,598)):
+            blocked=frame.copy()
+            blocked[y:y+45,x:x+149]=0
+            self.assertFalse(analyze(blocked)["map"])
 
     def test_map_and_hover_are_recognized_with_hidden_world_map_title(self):
         frame = _frame(detail=False)
