@@ -81,11 +81,13 @@ def scan_bag(dev, snapshot=None, *, observe=None):
     for attempt, anchor in enumerate((BAG_SCROLL, BAG_SCROLL_RETRY)):
         point=V.offset(o,anchor)
         try:
-            wheel(dev,point,22,o)
+            if not _scan_wheel(dev,point,22,o):
+                continue
             before,old,tiles=settled_view(dev,o,observe=observe)
             # If the first reset was swallowed one middle page can look like
             # the top. Confirm the same top after a second upward gesture.
-            wheel(dev,point,22,o)
+            if not _scan_wheel(dev,point,22,o):
+                continue
             before,again,confirmed=settled_view(dev,o,observe=observe)
             if again!=old or not equivalent(tiles,confirmed):
                 raise ScanDrift('背包尚未稳定在顶部')
@@ -131,6 +133,21 @@ def wheel(dev,point,steps,o):
     time.sleep(.16)
 
 
+def _scan_wheel(dev, point, steps, o):
+    dev.check()
+    frame = dev.frame()
+    anchors = tuple(V.offset(o, anchor) for anchor in (BAG_SCROLL, BAG_SCROLL_RETRY))
+    visible = {anchor for anchor in anchors if dev.owns(anchor)}
+    if not visible:
+        raise Blocked('TBH 背包的两个滚轮锚点均被遮挡')
+    if V.hero(frame) != o:
+        raise ScanDrift('滚动前未确认原英雄背包面板')
+    if point not in visible and (point in anchors or not dev.owns(point)):
+        return False
+    wheel(dev, point, steps, o)
+    return True
+
+
 def scan_native(dev,point,first,first_tiles,o,*,first_frame=None,snapshot=None,observe=None):
     """A wheel notch scrolls 37.5 native pixels; four notches reveal three rows.
     Read complete slices and stop at the physical expansion cell, excluding it.
@@ -158,7 +175,8 @@ def scan_native(dev,point,first,first_tiles,o,*,first_frame=None,snapshot=None,o
             if capacity!=104 or len(result)!=105:
                 raise ScanDrift('当前布局应为 104 个背包格和 1 个扩容格，滚动复核失败')
             for anchor in anchors:
-                wheel(dev,anchor,22,o)
+                if not _scan_wheel(dev,anchor,22,o):
+                    continue
                 reset,reset_cells,reset_tiles=settled_view(dev,o,observe=observe)
                 if not V.locate(reset,'bag-end',(x+290,y-12,x+352,y+150),.92):
                     break
@@ -174,7 +192,8 @@ def scan_native(dev,point,first,first_tiles,o,*,first_frame=None,snapshot=None,o
         # Unity occasionally drops one wheel gesture. Retry only a proven
         # stationary, occupied page, never append duplicate rows or resend Space.
         for anchor in anchors:
-            wheel(dev,anchor,-4,o)
+            if not _scan_wheel(dev,anchor,-4,o):
+                continue
             f,new,tiles=settled_view(dev,o,observe=observe)
             if not any(new) or not equivalent(previous_tiles,tiles):
                 break

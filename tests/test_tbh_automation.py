@@ -17,6 +17,14 @@ def local_replay(*names):
     return skipUnless(all((root / (name + ".png")).is_file() for name in names), "需要本机 TBH 面板回放样本")
 
 
+class UncoveredWheelDevice:
+    def check(self):
+        pass
+
+    def owns(self, point):
+        return True
+
+
 class AutomationTests(TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -147,10 +155,22 @@ class AutomationTests(TestCase):
     def test_full_bag_sweep_with_sparse_hidden_rows(self):
         from deskrawl.tbh_inventory import scan_bag
         from deskrawl.tbh_vision import template
-        class Device:
+        class Device(UncoveredWheelDevice):
+            def __init__(self, cover_after):
+                self.cover_after = cover_after
+                self.index = 5
+                self.moves = []
+
+            def owns(self, point):
+                if self.cover_after is None or len(self.moves) < self.cover_after:
+                    return True
+                x, y = point[0] + 354, point[1] - 17
+                return not (572 <= x < 1337 and 635 <= y < 848)
+
             def hover(self,point):pass
-            index=5
             def scroll(self,point,steps):
+                assert self.owns(point), point
+                self.moves.append((point, steps))
                 self.index=max(0,min(12,self.index-round(steps*.75)))
             def frame(self):
                 im=np.zeros((850,810,3),np.uint8)
@@ -166,11 +186,15 @@ class AutomationTests(TestCase):
                         x,y=434+50*col,569+50*(row-self.index)
                         im[y+5:y+39,x+5:x+39]=[135+cell,129,200]
                 return im
-        d=Device()
-        actual=scan_bag(d)
-        self.assertEqual(actual.count(True),5)
-        self.assertEqual(len(actual),104)
-        self.assertEqual(d.index,0)
+        steps = [22, 22, -4, -4, -4, -4, 22]
+        for cover_after in (None, 0, 2):
+            with self.subTest(cover_after=cover_after), patch('deskrawl.tbh_inventory.time.sleep'):
+                d = Device(cover_after)
+                actual = scan_bag(d)
+                self.assertEqual([i for i,taken in enumerate(actual) if taken], [0, 8, 13, 34, 95])
+                self.assertEqual((len(actual), d.index), (104, 0))
+                self.assertEqual(d.moves, [((656, 691) if cover_after is None or i < cover_after
+                                           else (556, 591), count) for i, count in enumerate(steps)])
 
     def test_baseline_checkbox_requires_label_and_visible_empty_box(self):
         from deskrawl.tbh_cube import checkbox_state
@@ -191,7 +215,7 @@ class AutomationTests(TestCase):
         from deskrawl.tbh_vision import template
         pack=Path(__file__).parent/'fixtures'/'tbh_v2'/'pages.png'
         pages=cv2.imdecode(np.fromfile(pack,np.uint8),1)
-        class Device:
+        class Device(UncoveredWheelDevice):
             def hover(self,point):pass
             i=4
             def scroll(self,p,steps):
@@ -213,7 +237,7 @@ class AutomationTests(TestCase):
         from deskrawl.tbh_inventory import scan_bag
         from deskrawl.tbh_vision import template
         from unittest.mock import patch
-        class Device:
+        class Device(UncoveredWheelDevice):
             page=0
             moves=0
             def hover(self,point):pass
@@ -254,6 +278,50 @@ class AutomationTests(TestCase):
             self.assertIn((y-569)%50,range(17,28))
         self.dev.key.assert_not_called()
         self.dev.click.assert_not_called()
+
+    def test_both_scroll_anchors_covered_yields_before_any_input(self):
+        from deskrawl.device import Blocked
+        from deskrawl.tbh_inventory import scan_bag
+
+        self.dev.owns.side_effect = lambda point: point == (606, 641)
+        with patch('deskrawl.tbh_inventory.V.hero', return_value=(0, 0)), \
+                self.assertRaisesRegex(Blocked, '两个滚轮锚点均被遮挡'):
+            scan_bag(self.dev)
+        self.dev.scroll.assert_not_called()
+        self.dev.hover.assert_not_called()
+        self.dev.click.assert_not_called()
+        self.dev.key.assert_not_called()
+
+    def test_scroll_fallback_requires_a_fresh_bag_page(self):
+        from deskrawl.tbh_inventory import ScanDrift, scan_bag
+
+        self.dev.owns.side_effect = lambda point: point == (556, 591)
+        with patch('deskrawl.tbh_inventory.V.hero', side_effect=[(0, 0), None, None]), \
+                self.assertRaisesRegex(ScanDrift, '滚动前未确认原英雄背包面板'):
+            scan_bag(self.dev)
+        self.dev.scroll.assert_not_called()
+        self.dev.hover.assert_not_called()
+        self.dev.click.assert_not_called()
+        self.dev.key.assert_not_called()
+
+    def test_foreground_and_delivery_guards_end_the_scroll_fallback(self):
+        from deskrawl.device import Blocked
+        from deskrawl.tbh_inventory import scan_bag
+
+        self.dev.owns.side_effect = lambda point: point == (556, 591)
+        with patch('deskrawl.tbh_inventory.V.hero', return_value=(0, 0)):
+            self.dev.check.side_effect = [None, Blocked('非游戏前台，未发送输入')]
+            with self.assertRaisesRegex(Blocked, '非游戏前台'):
+                scan_bag(self.dev)
+            self.dev.scroll.assert_not_called()
+            self.dev.check.side_effect = None
+            self.dev.scroll.side_effect = Blocked('已让出键鼠 · 手动操作或前台变化')
+            with self.assertRaisesRegex(Blocked, '已让出键鼠'):
+                scan_bag(self.dev)
+        self.dev.scroll.assert_called_once_with((556, 591), 22)
+        self.dev.hover.assert_not_called()
+        self.dev.click.assert_not_called()
+        self.dev.key.assert_not_called()
 
     def test_static_tooltip_cannot_become_a_stable_bag_page(self):
         from deskrawl.tbh_inventory import settled_view, ScanDrift
