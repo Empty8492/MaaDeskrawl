@@ -17,6 +17,35 @@ ROOT = Path(__file__).resolve().parents[1] / "runtime"
 
 
 class TransparentEdgeTests(unittest.TestCase):
+    def test_broken_channel_tag_does_not_poison_the_next_receipt(self):
+        log = TBHLog()
+        frame = np.zeros((1, 1, 3), np.uint8)
+        row = np.zeros((21, 244, 3), np.uint8)
+        history = [('[00:16][系统]获得了暗影之弓', .99), ('[00:17]获得了银锭', .99)]
+        bow = ('[00:18][系统]获得了暗影之弓', .99)
+        covered = ('[00:18][系统获復石碎片', .943)
+        fragment = ('[00:18][系统]获得了黑曜石碎片', .99)
+
+        with patch('deskrawl.tbh_log._transparent_records') as snapshot, \
+                patch.object(log, '_read_record_text') as ocr:
+            def view(readings):
+                snapshot.return_value = [row] * len(readings), None
+                ocr.return_value = readings
+                return log.harvest_view(frame)
+
+            before = view(history)
+            keys, _ = log.harvest_window(before, None)
+            self.assertEqual(len(keys), 2)
+
+            obscured = view(history + [bow, covered])
+            self.assertFalse(obscured[1])
+            self.assertEqual(log.harvest_window(obscured, keys), (None, []))
+
+            clear = view(history + [bow, fragment])
+            next_keys, gains = log.harvest_window(clear, keys, minimum_overlap=2)
+            self.assertEqual([event['loot'] for event in gains], ['暗影之弓', '黑曜石碎片'])
+            self.assertEqual(log.harvest_window(clear, next_keys, rebase=True), (next_keys, []))
+
     def test_covered_last_gain_does_not_advance_past_the_clean_row(self):
         def row(minute,body):
             event=_read_event('[系统]'+body,.96,'系统')

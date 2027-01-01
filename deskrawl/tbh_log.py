@@ -124,7 +124,8 @@ def _read_records_event(text: str, score: float, row: np.ndarray, *, require_cha
     tagged = _SOURCE.fullmatch(body)
     if tagged:
         channel = tagged[1]
-    elif require_channel:
+    elif require_channel or body.startswith("["):
+        # A broken channel tag could become a false anchor for the log window.
         return None
     else:
         channel = "战斗" if body.startswith("通关") else "系统"
