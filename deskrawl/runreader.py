@@ -11,7 +11,7 @@ from .lootreader import LootReader, _normalize_crop, _REFERENCE_HEIGHT
 
 
 # The screenshot displays 灰烬. The small log font produced these specific OCR variants.
-_COMPLETION = re.compile(r"灰[烬烟爆炽]之冠:4通关,用时([0-9]{1,3}):([0-5][0-9])\.([0-9]{2})")
+_COMPLETION = re.compile(r"灰[烬烟爆炽炬]之冠:4通关,用时([0-9]{1,3}):([0-5][0-9])\.([0-9]{2})")
 _MAP = "炼狱 · 灰烬之冠 4"
 _ROW_BACKGROUND = np.array([79, 112, 141], dtype=np.int16)
 
@@ -136,10 +136,16 @@ class RunReader:
             self._previous = current
             return []
 
-        forward = _overlap(previous, current)
+        if self.rift:
+            overlap = _overlap
+        else:
+            # Use the same antialiasing checks as pickup logs in both
+            # directions. Unchanged or backwards views never add a clear.
+            from .chest_log import _overlap as overlap
+        forward = overlap(previous, current)
         if forward == len(current):
             return []
-        backward = _overlap(current, previous)
+        backward = overlap(current, previous)
         if backward >= 2 and backward >= forward:
             # Scrolling up can expose older completions. Keep the last known tail.
             return []

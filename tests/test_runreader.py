@@ -29,6 +29,20 @@ def log_frame(labels):
 
 
 class RunReaderTests(unittest.TestCase):
+    def test_gray_scroll_with_antialiasing_does_not_duplicate_or_rewind(self):
+        ocr=Mock(return_value=[("灰炬之冠：4通关，用时0:55.38",.94)])
+        reader=RunReader(Mock(_ocr=ocr))
+        old=log_frame([1,2,3,4,5,6,7])
+        new=log_frame([2,3,4,5,6,7,8])
+        for i in range(6):
+            new[483+24*i,170:192] -= 9
+        self.assertEqual(reader.update(old),[])
+        self.assertEqual([r["duration"] for r in reader.update(new)],[55.38])
+        for frame in (new,old,new):
+            self.assertEqual(reader.update(frame),[])
+        ocr.assert_called_once()
+        self.assertIsNone(_duration("灰炬之冠：3通关，用时0:55.38"))
+
     def test_time_requires_the_complete_target_entry(self):
         self.assertEqual(_duration(COMPLETION), 55.14)
         self.assertEqual(_duration("灰烟之冠：４ 通关，用时 ２：０１．０３"), 121.03)
