@@ -2,18 +2,34 @@
 import unittest
 from unittest.mock import Mock
 
+import cv2
 import numpy as np
 
 from deskrawl.throne_report import _equipment_counts, _log_row, read_report
 
 
-def frame_with_text_lines(body_lines=3):
-    frame = np.zeros((305, 405, 3), dtype=np.uint8)
-    boxes = [(175, 12, 225, 27), (362, 12, 392, 27),
-             (32, 48, 59, 62), (112, 48, 139, 62), (202, 48, 229, 62), (293, 48, 351, 62)]
-    boxes += [(20, 88 + i * 31, 300, 100 + i * 31) for i in range(body_lines)]
-    for x0, y0, x1, y1 in boxes:
-        frame[y0:y1, x0:x1] = 230
+_HEADER = ["战斗", "效率", "战利品", "离线", "日志"]
+
+
+def reads(*lines):
+    return [(line, .99) for line in lines]
+
+
+def report_frame(page):
+    frame = np.full((305, 405, 3), 233, dtype=np.uint8)
+    frame[:38] = (22, 33, 50)
+    cv2.line(frame, (378, 19), (386, 27), (225, 225, 225))
+    cv2.line(frame, (386, 19), (378, 27), (225, 225, 225))
+    x0, x1 = {"battle": (15, 47), "loot": (96, 141), "logs": (190, 223), "offline": (151, 182)}[page]
+    frame[35:37, x0:x1] = (66, 206, 243)
+    if page == "logs":
+        for y in (110, 136, 161):
+            frame[y:y + 8, 20:44] = 61
+            frame[y:y + 8, 97:205] = 61
+    if page == "loot":
+        for y in (201, 224, 248, 272):
+            frame[y:y + 8, 24:43] = 61
+            frame[y:y + 8, 342:378] = 61
     return frame
 
 
@@ -54,42 +70,86 @@ class ReportTests(unittest.TestCase):
     def test_header_verifies_visible_buttons_and_log_order_across_midnight(self):
         reader = Mock()
         reader._ocr.side_effect = [
-            [(text, .99) for text in ("统计", "关闭", "战斗", "日志", "效率", "战利品")],
-            [(text, .99) for text in ("全部 掉落 自动 成长 阵亡", "00:01 简单8-10 战败 1:53.70",
-                                      "23:59 简单8-9 通关 2:50.61")],
+            reads(*_HEADER),
+            reads("全部", "自动", "成长", "阵亡"),
+            reads("00:01", "简单9-3战败（1:38.18）",
+                  "00:01", "暗夜游侠阵亡：贪婪宝箱怪-937",
+                  "23:59", "简单9-4战败（1:12.05）"),
         ]
-        panel = read_report(frame_with_text_lines(), reader)
+        panel = read_report(report_frame("logs"), reader)
         self.assertEqual((panel.kind, panel.page, panel.scale), ("report", "logs", 1))
-        self.assertEqual(panel.point("battle"), (45, 55))
-        self.assertEqual(panel.point("logs"), (125, 55))
-        self.assertEqual(panel.point("close"), (377, 19))
-        self.assertEqual([row["time"] for row in panel.data["logs"]], ["00:01", "23:59"])
+        self.assertEqual(panel.point("battle"), (31, 23))
+        self.assertEqual(panel.point("logs"), (206, 23))
+        self.assertEqual(panel.point("loot"), (118, 23))
+        self.assertEqual(panel.point("close"), (382, 23))
+        self.assertEqual([row["time"] for row in panel.data["logs"]], ["00:01", "00:01", "23:59"])
+        self.assertEqual(panel.data["logs"][1], {"kind": "阵亡", "hero": "暗夜游侠", "monster": "贪婪宝箱怪",
+                                                  "damage": 937, "time": "00:01"})
 
-    def test_invalid_or_ambiguous_header_has_no_targets(self):
+    def test_unknown_or_obscured_report_has_no_navigation_targets(self):
         reader = Mock()
-        reader._ocr.return_value = [
-            ("物品", .99), ("关闭", .99), ("战斗", .99), ("日志", .99), ("效率", .99), ("战利品", .99),
-        ]
-        self.assertIsNone(read_report(frame_with_text_lines(), reader))
+        reader._ocr.return_value = reads("物品", *_HEADER[1:])
+        self.assertIsNone(read_report(report_frame("logs"), reader))
         self.assertEqual(reader._ocr.call_count, 1)
-        reader._ocr.return_value = [
-            ("统计", .99), ("关闭", .99), ("战斗", .99), ("日志", .68), ("效率", .99), ("战利品", .99),
-        ]
-        self.assertIsNone(read_report(frame_with_text_lines(), reader))
+        reader._ocr.side_effect = [reads(*_HEADER), reads("全部", "自动", "成长", "")]
+        self.assertIsNone(read_report(report_frame("logs"), reader))
+
+        reader.reset_mock()
+        for mask in ("close", "underline", "other-tab"):
+            with self.subTest(mask=mask):
+                frame = report_frame("logs")
+                if mask == "close":
+                    frame[17:29, 375:392] = 0
+                elif mask == "underline":
+                    frame[35:37] = 0
+                else:
+                    frame[35:37, 15:47] = (66, 206, 243)
+                self.assertIsNone(read_report(frame, reader))
+        reader._ocr.assert_not_called()
+        reader._ocr.side_effect = [reads(*_HEADER)]
+        hidden_body = report_frame("logs")
+        hidden_body[97:] = 0
+        self.assertIsNone(read_report(hidden_body, reader))
+
+        reader._ocr.side_effect = [reads(*_HEADER)]
+        panel = read_report(report_frame("offline"), reader)
+        self.assertEqual((panel.kind, panel.page, panel.buttons), ("report", "other", {}))
         self.assertIsNone(read_report(np.zeros((100, 765, 3), np.uint8), reader))
 
-    def test_visible_combat_and_loot_require_their_own_anchors(self):
-        header = [(text, .99) for text in ("统计", "", "战斗", "日志", "效率", "战利品")]
+    def test_battle_and_loot_need_their_own_visible_page_anchors(self):
         reader = Mock()
-        reader._ocr.side_effect = [header, [("本关 上一场 今日", .99), ("输出", .99), ("狂战士 21,943", .99)]]
-        panel = read_report(frame_with_text_lines(), reader)
+        reader._ocr.side_effect = [
+            reads(*_HEADER), reads("输出", "承伤", "治疗"),
+            reads("上一场简单9-4·1:12·战斗失败", "全队10.3K/秒", "暗夜游侠[阵亡]", "5,196/秒 50%"),
+        ]
+        panel = read_report(report_frame("battle"), reader)
         self.assertEqual(panel.page, "battle")
-        self.assertEqual(len(panel.data["combat"]), 3)
-        self.assertNotIn("close", panel.buttons)
-        reader._ocr.side_effect = [header, [("装备累计", .99), ("普通装备 12", .99), ("优秀装备 5", .99)]]
-        panel = read_report(frame_with_text_lines(), reader)
+        self.assertEqual(panel.data["combat"], ["上一场简单9-4·1:12·战斗失败 · 全队10.3K/秒",
+                                                 "暗夜游侠[阵亡] · 5,196/秒 50%"])
+        reader._ocr.side_effect = [
+            reads(*_HEADER), reads("装备掉落（实色拾取 · 浅色分解）"),
+            reads("史诗", "7拾取", "稀有", "35拾取", "优秀", "50拾取", "普通", "69拾取"),
+        ]
+        panel = read_report(report_frame("loot"), reader)
         self.assertEqual(panel.page, "loot")
-        self.assertEqual(panel.data["equipment_counts"], {"普通": 12, "优秀": 5})
+        self.assertEqual(panel.data["equipment_counts"], {"史诗": 7, "稀有": 35, "优秀": 50, "普通": 69})
+        self.assertEqual(panel.point("logs"), (206, 23))
+
+    def test_click_targets_scale_only_after_the_resized_header_validates(self):
+        reader = Mock()
+        reader._ocr.side_effect = [
+            reads(*_HEADER), reads("全部", "自动", "成长", "阵亡"),
+            reads("23:10", "简单9-3战败（1:38.18）", "23:09", "简单9-2通关",
+                  "23:08", "简单9-4战败（1:12.05）"),
+        ]
+        frame = report_frame("logs")
+        frame[np.all(frame == 61, axis=2)] = 139
+        larger = cv2.resize(frame, (608, 458), interpolation=cv2.INTER_NEAREST)
+        panel = read_report(larger, reader)
+        self.assertEqual(panel.page, "logs")
+        self.assertEqual(panel.point("logs"), (309, 35))
+        self.assertEqual(panel.point("close"), (573, 35))
+        self.assertEqual([row["time"] for row in panel.data["logs"]], ["23:10", "23:09", "23:08"])
 
 
 if __name__ == "__main__":

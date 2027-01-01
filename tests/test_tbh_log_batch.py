@@ -1,6 +1,7 @@
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from itertools import chain, count, repeat
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -88,6 +89,64 @@ class FreshMessages(unittest.TestCase):
                              [("星尘锭", "evidence/before.png", "evidence/after.png")])
             self.assertEqual(pending["log_after"], "evidence/after.png")
             resumed.dev.key.assert_not_called()
+
+    def test_live_receipt_after_slow_scan_keeps_new_system_rows_once(self):
+        frame = np.zeros((1115, 1212, 3), np.uint8)
+        sent_at = datetime(2027, 1, 1, 23, 59, 50).timestamp()
+        old = [dict(event("次元盾"), records_time="23:58"),
+               dict(event("青铜护手"), records_time="23:59")]
+        new = dict(event("次元手套"), records_time="00:00")
+        battle = dict(event("关卡宝箱（食尸鬼）", "战斗"), records_time="00:00")
+        keys, _ = TBHLog.harvest_window((old, True, True), None)
+        with tempfile.TemporaryDirectory() as directory:
+            worker = TBHWorker(Mock(), Mock(), Path(directory) / "tbh")
+            worker.evidence = Mock(return_value="evidence/after.png")
+            worker.s["pending"] = dict(operation="开箱", log_capture=True, sent_at=sent_at, log_rows=[],
+                                           log_checkpoint=dict(keys=keys, evidence="evidence/before.png"))
+            worker.loot_log.harvest_view = Mock(return_value=(old + [new, new.copy(), battle], True, True))
+            with patch("deskrawl.tbh_worker.time.time", return_value=sent_at + 65):
+                worker.capture_loot(frame, force=True, receipt=True)
+                worker.loot_log.harvest_view.assert_not_called()
+                worker.capture_loot(frame, force=True, final_receipt=True)
+                worker.capture_loot(frame, force=True, final_receipt=True)
+            self.assertEqual([(row["name"], row["log_before"]) for row in worker.s["pending"]["log_rows"]],
+                             [("次元手套", "evidence/before.png")] * 2)
+            worker.evidence.assert_called_once()
+            self.assertEqual(worker.dev.method_calls, [])
+
+    def test_late_receipt_leaves_incomplete_unanchored_or_out_of_window_logs_pending(self):
+        frame = np.zeros((1115, 1212, 3), np.uint8)
+        sent_at = datetime(2027, 1, 1, 22, 53, 45).timestamp()
+        old = [dict(event("次元盾"), records_time="22:52"),
+               dict(event("青铜护手"), records_time="22:53")]
+        new = dict(event("次元手套"), records_time="22:54")
+        late = dict(event("雷鸣石"), records_time="22:55")
+        keys, _ = TBHLog.harvest_window((old, True, True), None)
+        checkpoint = dict(keys=keys, evidence="evidence/before.png")
+        cases = [
+            ("遮挡", (old + [new], False, True), {}),
+            ("只有战斗浮字", (old + [new], True, False), {}),
+            ("只有一条旧记录重叠", (old[-1:] + [new], True, True), {}),
+            ("没有旧锚点", (old + [new], True, True), {"log_checkpoint": None}),
+            ("发键未确认", (old + [new], True, True), {"sent_at": None}),
+            ("混有窗口外的系统获得", (old + [new, late], True, True), {}),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            worker = TBHWorker(Mock(), Mock(), Path(directory) / "tbh")
+            worker.evidence = Mock()
+            with patch("deskrawl.tbh_worker.time.time", return_value=sent_at + 119):
+                for label, view, override in cases:
+                    with self.subTest(label):
+                        pending = dict(operation="开箱", log_capture=True, sent_at=sent_at, log_rows=[],
+                                       log_checkpoint=checkpoint)
+                        pending.update(override)
+                        worker.s["pending"] = pending
+                        worker.loot_log.harvest_view = Mock(return_value=view)
+                        worker.capture_loot(frame, force=True, final_receipt=True)
+                        self.assertIs(worker.s["pending"], pending)
+                        self.assertEqual(pending["log_rows"], [])
+            worker.evidence.assert_not_called()
+            self.assertEqual(worker.dev.method_calls, [])
 
 
 class Receipts(unittest.TestCase):

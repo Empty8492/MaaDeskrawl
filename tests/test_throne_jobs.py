@@ -1,0 +1,121 @@
+"""Exercise dangerous branches without opening a window or touching the production store."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from deskrawl.automation import normalized
+from deskrawl.device import Blocked
+from deskrawl.throne_jobs import Jobs
+from deskrawl.throne_ledger import snapshot
+from deskrawl.throne_panels import Panel
+from deskrawl.throne_worker import ThroneWorker
+
+
+class JobsTest(TestCase):
+    def setUp(self):
+        tmp=TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.dev = Mock(control=True,pid=112)
+        self.dev.guard.interrupted=False
+        self.dev.root.hwnd=42
+        self.dev.hwnd=42
+        self.dev.refresh.return_value={}
+        self.vision=Mock()
+        self.vision.read.return_value=SimpleNamespace(level="简单 9-5",follower=1)
+        self.w=ThroneWorker(self.dev,Mock(),folder=self.root,vision=self.vision)
+        self.addCleanup(self.w.close)
+        self.w.configure(normalized(dict(throne_mode="push",throne_eggs=True,
+             throne_skills=True,throne_skill_once=60,throne_skill_daily=100,throne_gold_floor=100,
+             throne_skill_allow=["狂战士/战吼"])),"sample")
+        self.w.state.update(level="简单 9-5")
+        self.calls=[]
+        def send(h,xy,verify,on_send=None):
+            if on_send:
+                on_send()
+                self.assertTrue(self.w.ledger.pending_action())
+            self.calls.append(xy)
+        self.dev.click.side_effect=send
+        delay=patch("deskrawl.throne_jobs.time.sleep")
+        delay.start()
+        self.addCleanup(delay.stop)
+        self.job=Jobs(self.w)
+        self.job._cleanup=Mock()
+        self.job._show=Mock(return_value=9)
+        self.job._new=Mock(return_value=9)
+
+    def skill(self, price=60, gold=161, level=7):
+        return Panel("heroes","skills",1,dict(hero="狂战士",gold=gold,skills={
+            "狂战士/战吼":dict(level=level,price=price)}),{"skill/狂战士/战吼":(498,655)})
+
+    def test_budget_one_action_and_exact_receipt(self):
+        self.job.created=[(9,"heroes")]
+        self.job._read=Mock(side_effect=[self.skill(),self.skill(gold=101,level=8)])
+        self.job.perform("开荒")
+        self.assertEqual(self.w.ledger.budget_spent(),60)
+        self.assertEqual(len(self.calls),1)
+        self.assertFalse(self.w.ledger.pending_action())
+        self.job._read=Mock(return_value=self.skill())
+        with self.assertRaises(Blocked):
+            self.job.perform("开荒")
+        self.assertEqual(len(self.calls),1)
+
+    def test_ambiguous_gold_changes_stay_pending(self):
+        self.job.created=[(9,"heroes")]
+        self.job._read=Mock(side_effect=[self.skill(),self.skill(gold=111,level=8)])
+        with self.assertRaises(Blocked):
+            self.job.perform("开荒")
+        self.assertEqual(self.w.ledger.pending_action()["outcome"],"review")
+        self.assertFalse(self.w.act(False))
+        self.assertEqual(len(self.calls),1)
+
+    def test_floor_budget_breakthrough_and_other_heroes(self):
+        self.job.created=[(9,"heroes")]
+        for p in (self.skill(price=65),self.skill(gold=153),self.skill(price=None),
+                  Panel("heroes","skills",1,dict(hero="圣光祭司",skills={}))):
+            self.job._read=Mock(return_value=p)
+            self.job.perform("开荒")
+        self.assertFalse(self.calls)
+
+    def nest(self, status, remaining, buttons=None):
+        return Panel("pets","nursery",1,dict(nests=[status,"空窝","空窝"],waiting=remaining,
+                                            timers=[870] if "14:" in status else []),buttons or {})
+
+    @patch("deskrawl.throne_panels.pet_icon",return_value=(620,39))
+    def test_single_hatch_register_refill(self, _icon):
+        self.job.created=[(9,"pets")]
+        start=self.nest("可破壳",1,{"hatch0":(138,411)})
+        result=Panel("pets","result",1,dict(pet="测试宠物",quality="稀有",new=True),
+                     {"register":(650,591)})
+        self.job._read=Mock(side_effect=[start,start,result,self.nest("空窝",1,{"refill":(610,465)}),
+                                         self.nest("稀有蛋14:30",0)])
+        self.job.perform("育蛋")
+        self.assertEqual(self.calls,[(620,39),(138,411),(650,591),(610,465)])
+        book=snapshot(self.root)
+        self.assertEqual([r["name"] for r in book["loot"]],["测试宠物"])
+        self.assertEqual([r["outcome"] for r in book["actions"]],["confirmed","confirmed"])
+
+    @patch("deskrawl.throne_panels.pet_icon",return_value=(620,39))
+    def test_interrupted_hatch_not_replayed(self, _icon):
+        self.job.created=[(9,"pets")]
+        p=self.nest("可破壳",0,{"hatch0":(138,411)})
+        self.job._read=Mock(side_effect=[p,p,Blocked("失去焦点")])
+        with self.assertRaises(Blocked):
+            self.job.perform("育蛋")
+        self.assertEqual(len(self.calls),2)
+        self.assertEqual(self.w.ledger.pending_action()["outcome"],"review")
+        self.assertTrue(self.w._pending())
+        self.assertFalse(self.w.priority())
+
+    def test_foreign_panel_or_natural_collection_blocks_input(self):
+        self.dev.refresh.return_value={19:Mock()}
+        self.job.perform("核账")
+        self.job._show.assert_not_called()
+        self.dev.refresh.return_value={}
+        self.w._settled=1
+        self.w._follower_since=None
+        self.job.perform("补收")
+        self.assertFalse(self.calls)
+        self.job._show.assert_not_called()

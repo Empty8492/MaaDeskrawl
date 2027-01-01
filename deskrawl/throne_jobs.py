@@ -22,7 +22,7 @@ class Jobs:
             return
         self.dev._permission()
         seen = self.w.vision.read(self.dev.frame())
-        if not seen or not seen.level or seen.level != self.w.state.get("level"):
+        if not seen or not seen.level or seen.level != self.w.state.get("level") or getattr(seen,"partial",False):
             raise Blocked("王座关卡切换中")
         try:
             fn()
@@ -61,7 +61,16 @@ class Jobs:
             if h in panels:
                 if set(panels) != {key for key, _ in self.created}:
                     raise Blocked("出现其他面板，停止王座操作")
-                frame = self.dev._view(h).frame()
+                try:
+                    frame = self.dev._view(h).frame()
+                except Blocked:
+                    # Engine repositions a new panel after creating its HWND.
+                    # Discard both samples and re-register. Never repeat input.
+                    if time.monotonic() >= end or self.dev.guard.interrupted:
+                        raise
+                    prior = None
+                    time.sleep(.15)
+                    continue
                 panel = self._sample(h,frame,kind)
                 if panel and (not test or test(panel)):
                     signature = (panel.kind,panel.page,panel.scale,panel.buttons,
@@ -81,16 +90,18 @@ class Jobs:
 
     def _new(self, kind):
         old = {h for h,_ in self.created}
-        until = time.monotonic()+3
+        until = time.monotonic()+4
+        candidate = None
         while time.monotonic() < until:
             known = self.dev.refresh()
             fresh = set(known)-old
             if old.issubset(known) and len(fresh)==1:
                 h, = fresh
-                if USER.GetForegroundWindow() == h:
+                if known[h] == candidate and USER.GetForegroundWindow() == h:
                     self.dev.adopt({h})
                     self.created.append((h,kind))
                     return h
+                candidate = known[h]
             if not self.dev.guard.quiet():
                 self.dev.guard.interrupted = True
                 raise Blocked("人工接管，放弃切换")
@@ -185,12 +196,16 @@ class Jobs:
         h = self._show("D","report")
         p = self._read(h,"report",stable=("logs",))
         self.w.accept(p)
-        if p.page!="logs" and "logs" in p.buttons:
-            self._click(p,"logs")
-            q = self._read(h,"report",test=lambda x:x.page=="logs",stable=("logs",))
+        q = p
+        for target in ("logs", "loot", "battle"):
+            if p.page==target or target not in q.buttons:
+                continue
+            self._click(q,target)
+            q = self._read(h,"report",test=lambda x:x.page==target,stable=("logs","equipment_counts"))
             self.w.accept(q)
-            if p.page in ("battle","loot") and p.page in q.buttons:
-                self._click(q,p.page)
+        if q.page!=p.page and p.page in q.buttons:
+            self._click(q,p.page)
+        self.w.emit("战报核验","已核对王座战报、可见日志和战利品")
 
     def eggs(self):
         # One egg, its receipt and the associated registration are one transaction.
@@ -253,6 +268,26 @@ class Jobs:
         self.w.accept(p)
         if p.page!="skills":
             raise Blocked("英雄页不是技能页，保持当前选择")
+        # Read one additional, verified active hero per visit. Never select
+        # an unowned hero, transfer levels or change the formation.
+        initial = p.data["hero"]
+        roster = p.data.get("roster",[])
+        candidates = [name for name in roster if "hero/"+name in p.buttons]
+        selected = None
+        if initial in candidates and len(candidates)>1:
+            index = self.w._detail.get("next_hero_index", 0) % len(candidates)
+            if candidates[index]==initial:
+                index=(index+1) % len(candidates)
+            selected = candidates[index]
+            self._click(p,"hero/"+selected,fields=("hero","roster"))
+            p = self._read(h,"heroes",test=lambda q:q.data.get("hero")==selected,stable=("hero","skills"))
+            self.w.accept(p)
+            self.w._details(next_hero_index=(index+1)%len(candidates))
+        self._upgrade(p,h)
+        if selected and "hero/"+initial in p.buttons and self.receipt is None:
+            self._click(p,"hero/"+initial,fields=("hero","roster"))
+
+    def _upgrade(self,p,h):
         if not self.w.skill_enabled():
             return
         cfg = self.w.cfg

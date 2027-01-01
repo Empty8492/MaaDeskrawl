@@ -7,11 +7,19 @@ import unicodedata
 import cv2
 import numpy as np
 
-from .throne_panels import Panel, _close_mark, integer, norm
+from .throne_panels import Panel, integer, norm
 
 _WIDTH = 405
-_TITLES = {"统计", "战斗统计", "战报统计"}
-_TABS = {"战斗": "battle", "日志": "logs", "效率": "efficiency", "战利品": "loot"}
+_TABS = (
+    ("battle", "战斗", (16, 13, 46, 33)),
+    ("efficiency", "效率", (53, 13, 90, 33)),
+    ("loot", "战利品", (94, 13, 142, 33)),
+    ("offline", "离线", (150, 13, 183, 33)),
+    ("logs", "日志", (189, 13, 224, 33)),
+)
+_CLOSE = (382, 23)
+_LOG_FILTERS = ((18, 67, 89, 89), (171, 67, 235, 89), (243, 67, 305, 89), (316, 67, 385, 89))
+_BATTLE_STATS = ((14, 68, 61, 88), (61, 68, 109, 88), (109, 68, 157, 88))
 _HERO = r"(?:狂战士|圣光祭司|赤焰法师|暗夜游侠)"
 _AMOUNT = r"(?:\d{1,3}(?:,\d{3})+|\d{1,8})"
 _TIME = re.compile(r"^\s*\[?\s*([01]?\d|2[0-3])\s*:\s*([0-5]\d)(?![\d:.])\s*\]?\s*[:·]?\s*(.+)$")
@@ -27,6 +35,7 @@ _GOLD = (
 )
 _DEATH = re.compile(rf"({_HERO})\s*(?:阵亡|被.+?击倒|被.+?击败|被.+?击杀)|阵亡\s*:?\s*({_HERO})")
 _ATTACKER = re.compile(r"被\s*([^的\s]{2,16})\s*的\s*(.{2,16}?)\s*击(?:倒|败|杀)")
+_DEATH_CARD = re.compile(rf"阵亡\s*:\s*([一-鿿A-Za-z0-9·]{{2,18}})\s*[-−]\s*({_AMOUNT})$")
 _SKILL = re.compile(r"[「『“【]([^」』”】]{2,16})[」』”】]")
 _DAMAGE = re.compile(rf"伤害\s*:?\s*[-−]?\s*({_AMOUNT})(?![\d,])|({_AMOUNT})\s*点伤害")
 _GAIN = re.compile(r"^(?:自动)?获得\s*:?\s*(.+)$")
@@ -68,7 +77,11 @@ def _death(body):
     if match is None:
         return None
     row = {"kind": "阵亡", "hero": match[1] or match[2]}
-    if attack := _ATTACKER.search(body):
+    if card := _DEATH_CARD.search(body):
+        row["monster"] = card[1]
+        if (damage := integer(card[2])) is not None:
+            row["damage"] = damage
+    elif attack := _ATTACKER.search(body):
         row["monster"], row["skill"] = (part.strip("「」『』“”【】[] ") for part in attack.groups())
     else:
         quoted = _SKILL.findall(body)
@@ -132,79 +145,125 @@ def _equipment_counts(lines):
     return {quality: values.pop() for quality, values in seen.items() if len(values) == 1}
 
 
-def _recognize(gray, boxes, reader, minimum):
-    crops = [gray[y0:y1, x0:x1] for x0, y0, x1, y1 in boxes]
-    return [(text.strip(), box) for (text, score), box in zip(reader._ocr(crops), boxes)
-            if text.strip() and score >= minimum] if crops else []
-
-
-def _center(box):
+def _crop(gray, box):
     x0, y0, x1, y1 = box
-    return (x0 + x1) // 2, (y0 + y1) // 2
+    return gray[y0:y1, x0:x1]
+
+
+def _read(gray, boxes, reader, minimum=.89):
+    crops = [cv2.resize(_crop(gray, box), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC) for box in boxes]
+    return [text.strip() if score >= minimum else "" for text, score in reader._ocr(crops)] if crops else []
+
+
+def _close_mark(gray):
+    # The small cream-coloured X has four arms in a dark, inset button.
+    patch = gray[19:28, 378:387]
+    mark = patch >= max(95, int(np.median(patch)) + 55)
+    if not all(patch.sum() >= 2 for patch in (mark[:3, :3], mark[:3, -3:], mark[-3:, :3], mark[-3:, -3:])):
+        return False
+    y, x = np.ogrid[-4:5, -4:5]
+    off_diagonal = np.abs(np.abs(x) - np.abs(y)) > 1
+    return bool(mark[3:6, 3:6].sum() >= 3 and mark[off_diagonal].sum() <= 5)
+
+
+def _selected_tab(image):
+    highlights = []
+    for key, _, (x0, _, x1, _) in _TABS:
+        underline = cv2.inRange(image[34:38, x0:x1], (0, 120, 165), (95, 255, 255))
+        if np.count_nonzero(underline, axis=1).max() >= (x1 - x0) * .75:
+            highlights.append(key)
+    return highlights[0] if len(highlights) == 1 else None
 
 
 def _header(image, gray, reader):
-    top = gray[: min(len(gray), 100)]
-    strokes = cv2.inRange(top, 160, 255)
-    strokes[:, :5] = strokes[:, -5:] = 0
-    joined = cv2.dilate(strokes, np.ones((3, 7), dtype=np.uint8))
-    _, _, components, _ = cv2.connectedComponentsWithStats(joined)
-    boxes = [(x, y, x + w, y + h) for x, y, w, h, _ in components[1:]
-             if 7 <= w <= 130 and 7 <= h <= 29 and y + h <= len(top)]
-    recognized = [(norm(text), box) for text, box in _recognize(gray, sorted(boxes, key=lambda b: (b[1], b[0])),
-                                                               reader, .89)]
-    titles = [box for text, box in recognized
-              if text in _TITLES and 85 < _center(box)[0] < 320 and _center(box)[1] <= 43]
-    if len(titles) != 1:
+    page = _selected_tab(image)
+    if page is None or not _close_mark(gray):
         return None
-    title_y = _center(titles[0])[1]
-    candidates = [(text, box) for text, box in recognized
-                  if text in _TABS and 9 <= _center(box)[1] - title_y <= 60]
-    navigation = {
-        tuple((text, box) for text, box in candidates if abs(_center(box)[1] - _center(anchor)[1]) <= 7)
-        for _, anchor in candidates
-    }
-    verified = []
-    for row in navigation:
-        labels = {text for text, _ in row}
-        if not {"战斗", "日志"} <= labels or len(labels) < 3 or len(labels) != len(row):
-            continue
-        buttons = {_TABS[text]: _center(box) for text, box in row if text in ("战斗", "日志")}
-        if buttons["battle"][0] < buttons["logs"][0]:
-            verified.append((buttons, max(box[3] for _, box in row) + 3))
-    if len(verified) != 1:
+    labels = _read(gray, [box for _, _, box in _TABS], reader)
+    if [norm(label) for label in labels] != [label for _, label, _ in _TABS]:
         return None
-
-    buttons, top = verified[0]
-    def in_close_area(point):
-        return point[0] > _WIDTH * .8 and abs(point[1] - title_y) <= 9
-
-    closes = {_center(box) for text, box in recognized if text == "关闭" and in_close_area(_center(box))}
-    if not closes:
-        closes = {point for box in boxes if in_close_area(point := _center(box)) and _close_mark(image, point)}
-    if len(closes) == 1:
-        buttons["close"] = closes.pop()
-    return buttons, top
+    return page
 
 
-def _content(gray, top, reader):
-    body = gray[top:-6, 12:-16]
-    occupied = np.flatnonzero((body >= 154).sum(axis=1) >= 4)
-    groups = np.split(occupied, np.flatnonzero(np.diff(occupied) > 3) + 1)
-    boxes = [(12, max(top, top + rows[0] - 2), _WIDTH - 16, min(len(gray), top + rows[-1] + 3))
-             for rows in groups[:24] if len(rows) and 6 <= rows[-1] - rows[0] <= 28]
-    return [text for text, _ in _recognize(gray, boxes, reader, .82)]
+def _ink_rows(gray, box, limit):
+    x0, y0, x1, y1 = box
+    occupied = np.flatnonzero(np.count_nonzero(gray[y0:y1, x0:x1] < 150, axis=1) >= 3) + y0
+    bands = np.split(occupied, np.flatnonzero(np.diff(occupied) > 2) + 1)
+    return [(int(band[0]), int(band[-1])) for band in bands if 5 <= len(band) <= 15][:limit]
+
+
+def _log_boxes(gray, start, end):
+    y0, y1 = start - 4, end + 5
+    # The body occupies only part of a wide row. Trim the unused horizontal
+    # space so the recognizer retains the original glyph proportions.
+    ink = np.flatnonzero(np.any(gray[y0:y1, 95:379] < 145, axis=0))
+    if not len(ink):
+        return []
+    x0, x1 = 95 + int(ink[0]), 95 + int(ink[-1])
+    return [(18, y0, 54, y1), (max(95, x0 - 4), y0, min(379, x1 + 5), y1)]
+
+
+def _read_logs(gray, reader):
+    if len(gray) < 185:
+        return None
+    log_body = gray[98:-18, 17:388]
+    if np.count_nonzero(log_body >= 175) < log_body.size * .65:
+        return None
+    filters = _read(gray, _LOG_FILTERS, reader)
+    if [norm(label) for label in filters] != ["全部", "自动", "成长", "阵亡"]:
+        return None
+    boxes = []
+    for start, end in _ink_rows(gray, (19, 99, 50, len(gray) - 18), 20):
+        boxes.extend(_log_boxes(gray, start, end))
+    texts = _read(gray, boxes, reader, .90)
+    return [row for clock, body in zip(texts[::2], texts[1::2])
+            if clock and body and (row := _log_row(f"{clock} {body}")) is not None]
+
+
+def _read_battle(gray, reader):
+    if len(gray) < 235:
+        return None
+    buttons = _read(gray, _BATTLE_STATS, reader)
+    if [norm(label) for label in buttons] != ["输出", "承伤", "治疗"]:
+        return None
+    boxes = [(12, 41, 281, 59), (313, 41, 393, 59)]
+    for y in (110, 141, 172, 202):
+        boxes.extend(((49, y - 11, 174, y + 11), (279, y - 11, 391, y + 11)))
+    summary, total, *values = _read(gray, boxes, reader, .78)
+    if not any(norm(summary).startswith(label) for label in ("本关", "上一场", "今日")):
+        return None
+    combat = [" · ".join(text for text in (summary, total) if text)]
+    combat.extend(f"{hero} · {stat}" for hero, stat in zip(values[::2], values[1::2])
+                  if re.match(_HERO, hero) and re.search(r"\d", stat))
+    return combat
+
+
+def _read_loot(gray, reader):
+    if len(gray) < 281:
+        return None
+    title, = _read(gray, [(13, 151, 142, 169)], reader)
+    if not norm(title).startswith("装备掉落"):
+        return None
+    boxes = []
+    for start, end in _ink_rows(gray, (22, 191, 53, len(gray) - 14), 10):
+        boxes.extend(((22, start - 4, 55, end + 5), (337, start - 4, 388, end + 5)))
+    texts = _read(gray, boxes, reader, .83)
+    counters = []
+    for label, value in zip(texts[::2], texts[1::2]):
+        if re.fullmatch(rf"{_AMOUNT}拾取", norm(value)):
+            counters.append(norm(label) + norm(value))
+    return _equipment_counts(counters)
 
 
 def read_report(frame, reader):
-    """Return the identified statistics panel and only visible, verified buttons."""
+    """Return the verified statistics panel and visible main navigation targets."""
     if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.dtype != np.uint8:
         return None
     height, width, channels = frame.shape
     if channels not in (3, 4) or not .65 * _WIDTH <= width <= 1.8 * _WIDTH:
         return None
     scale = width / _WIDTH
-    if not 100 <= height / scale <= 1000:
+    if not 180 <= height / scale <= 1000:
         return None
     image = frame[:, :, :3]
     if channels == 4:
@@ -212,26 +271,21 @@ def read_report(frame, reader):
     if width != _WIDTH:
         image = cv2.resize(image, (_WIDTH, round(height / scale)), interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    header = _header(image, gray, reader)
-    if header is None:
+    selection = _header(image, gray, reader)
+    if selection is None:
         return None
 
-    buttons, top = header
-    lines = _content(gray, top, reader)
-    log_rows = [row for line in lines if (row := _log_row(line)) is not None]
-    visible = "".join(norm(line) for line in lines)
-    counts = _equipment_counts(lines)
-    battle_scope = any(label in visible for label in ("本关", "上一场", "今日"))
-    battle_stat = any(label in visible for label in ("输出", "承伤", "治疗"))
-    if log_rows or sum(label in visible for label in ("全部", "掉落", "自动", "成长", "阵亡")) >= 3:
-        page = "logs"
-    elif battle_scope and battle_stat:
-        page = "battle"
-    elif counts and any(label in visible for label in ("装备", "战利品", "已合成")):
-        page = "loot"
-    else:
-        page = "other"
-    return Panel("report", page, scale,
-                 data={"logs": log_rows, "combat": lines if page == "battle" else [],
-                       "equipment_counts": counts if page == "loot" else {}},
-                 buttons=buttons)
+    data = {"logs": [], "combat": [], "equipment_counts": {}}
+    readers = {"logs": ("logs", _read_logs), "battle": ("combat", _read_battle), "loot": ("equipment_counts", _read_loot)}
+    if selection not in readers:
+        return Panel("report", "other", scale, data=data)
+    field, read_content = readers[selection]
+    content = read_content(gray, reader)
+    if content is None:
+        return None
+
+    data[field] = content
+    buttons = {key: ((x0 + x1) // 2, (y0 + y1) // 2)
+               for key, _, (x0, y0, x1, y1) in _TABS if key in readers}
+    buttons["close"] = _CLOSE
+    return Panel("report", selection, scale, data=data, buttons=buttons)

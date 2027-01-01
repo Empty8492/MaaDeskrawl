@@ -37,6 +37,11 @@ def add_sign(frame, *, left=290, first_clear=False):
         frame[top - 5:top + 15, left + 128:left + 236] = (31, 21, 24)
 
 
+def add_defeat_marker(frame):
+    for x in (329, 357, 385, 413):
+        frame[120:147, x:x + 25] = (83, 98, 255)
+
+
 class BattleVisionTests(unittest.TestCase):
     def setUp(self):
         self.reader = Mock()
@@ -73,7 +78,49 @@ class BattleVisionTests(unittest.TestCase):
         self.reader._ocr.return_value = [("简单", .99), ("8-7", .99)]
         frame = battle_frame(follower=False)
         frame[27:57, 238:526] = (35, 35, 35)
-        self.assertEqual(self.vision.read(frame).level, "简单 8-7")
+        result = self.vision.read(frame)
+        self.assertEqual(result.level, "简单 8-7")
+        self.assertFalse(result.partial)
+
+    def test_inventory_overlap_preserves_battle_reading_below_verified_footer(self):
+        frame = battle_frame()
+        counter = frame[120:136, 178:220].copy()
+        frame[120:136, 178:220] = (110, 120, 98)
+        add_sign(frame, left=23)
+        frame[134:150, 239:281] = counter
+        frame[:111, 251:] = (90, 115, 144)
+        frame[102:106, 251:] = (38, 58, 90)
+        frame[106:109, 251:] = (23, 36, 58)
+        frame[109:111, 251:] = (29, 26, 28)
+        frame[76:92, 400:442] = counter
+        self.reader._ocr.return_value = [("简单", .99), ("8-7", .99), ("0/20", .99)]
+        result = self.vision.read(frame)
+        self.assertTrue(result.partial)
+        self.assertEqual((result.level, result.follower, result.follower_capacity), ("简单 8-7", 0, 20))
+        self.assertIsNone(result.banner)
+        self.assertFalse(result.banner_visible)
+        self.assertIsNone(result.first_clear)
+        self.assertEqual(len(self.reader._ocr.call_args.args[0]), 3)
+
+    def test_unknown_overlap_only_accepts_a_counter_in_the_left_field(self):
+        frame = battle_frame()
+        counter = frame[120:136, 178:220].copy()
+        frame[120:136, 178:220] = (110, 120, 98)
+        frame[120:136, 123:165] = counter
+        frame[120:136, 300:342] = counter
+        frame[:108, 251:] = (80, 90, 100)
+        self.reader._ocr.return_value = [("简单", .99), ("8-7", .99), ("4/20", .99)]
+        result = self.vision.read(frame)
+        self.assertTrue(result.partial)
+        self.assertEqual(result.follower, 4)
+        self.assertEqual(len(self.reader._ocr.call_args.args[0]), 3)
+
+    def test_partial_frame_requires_a_verified_stage_even_with_a_counter(self):
+        frame = battle_frame()
+        frame[120:136, 123:165] = frame[120:136, 178:220]
+        frame[:111, 251:] = (80, 90, 100)
+        self.reader._ocr.return_value = [("?", .99), ("8-7", .99), ("4/20", .99)]
+        self.assertIsNone(self.vision.read(frame))
 
     def test_unreadable_level_does_not_erase_valid_follower(self):
         self.reader._ocr.return_value = [("简单", .99), ("8-17", .99), ("13/20", .99)]
@@ -113,6 +160,31 @@ class BattleVisionTests(unittest.TestCase):
         frame = battle_frame(follower=False)
         add_sign(frame)
         self.assertEqual(self.vision.read(frame).banner, {"kind": "战败", "level": "简单 8-9"})
+
+    def test_terminal_defeat_alert_reads_the_current_stage_without_metrics(self):
+        self.reader._ocr.return_value = [("简单", .99), ("9-3", .99), ("战斗失败", .99)]
+        frame = battle_frame(follower=False)
+        add_defeat_marker(frame)
+        result = self.vision.read(frame)
+        self.assertTrue(result.banner_visible)
+        self.assertEqual(result.banner_level, "简单 9-3")
+        self.assertEqual(result.banner, {"kind": "战败", "level": "简单 9-3", "detail": "战斗失败"})
+
+    def test_large_red_non_result_text_is_not_a_defeat(self):
+        self.reader._ocr.return_value = [("简单", .99), ("9-3", .99), ("烈焰灼烧", .99)]
+        frame = battle_frame(follower=False)
+        add_defeat_marker(frame)
+        self.assertIsNone(self.vision.read(frame).banner)
+
+    def test_terminal_defeat_alert_is_not_read_in_partial_mode(self):
+        self.reader._ocr.return_value = [("简单", .99), ("9-3", .99)]
+        frame = battle_frame(follower=False)
+        frame[:111, 251:] = (80, 90, 100)
+        add_defeat_marker(frame)
+        result = self.vision.read(frame)
+        self.assertTrue(result.partial)
+        self.assertIsNone(result.banner)
+        self.assertEqual(len(self.reader._ocr.call_args.args[0]), 2)
 
     def test_first_clear_is_a_separate_notice(self):
         self.reader._ocr.return_value = [

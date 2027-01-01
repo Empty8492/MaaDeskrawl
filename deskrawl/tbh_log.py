@@ -368,10 +368,10 @@ def _records_keys(events: list[dict]) -> list[tuple]:
             for event in events]
 
 
-def _new_suffix(current: list[tuple], previous: list[tuple], events: list[dict]) -> list[dict]:
+def _new_suffix(current: list[tuple], previous: list[tuple], events: list[dict], *, minimum_overlap=1) -> list[dict]:
     if not previous:
         return events
-    for overlap in range(min(len(previous), len(current)), 0, -1):
+    for overlap in range(min(len(previous), len(current)), minimum_overlap - 1, -1):
         if previous[-overlap:] == current[:overlap]:
             return events[overlap:]
     return []
@@ -582,7 +582,7 @@ class TBHLog:
         return self._read_frame(frame, include_anchors=True)
 
     @staticmethod
-    def harvest_window(view, previous, *, rebase=False):
+    def harvest_window(view, previous, *, rebase=False, minimum_overlap=1):
         """Compare a multi-row, live time-stamped log against a saved checkpoint."""
         events, complete, records = view
         if not records or not complete or len(events) < 2:
@@ -592,7 +592,7 @@ class TBHLog:
             return keys, []
         if _is_subsequence(keys, previous):
             return previous, []
-        added = _new_suffix(keys, previous, events)
+        added = _new_suffix(keys, previous, events, minimum_overlap=minimum_overlap)
         if not added and not rebase:
             return None, []
         # Battle effects can cover the last character of 获得了, leaving a

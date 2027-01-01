@@ -13,6 +13,7 @@ from .lootreader import LootReader
 
 _WIDTH = 765
 _HEIGHT = 213
+_LEFT_TOOLBAR_END = 210
 _DIFFICULTIES = r"(?:简单|普通|困难|噩梦|地狱|折磨)[0-9]{0,2}"
 _STAGE_NUMBER = r"([1-9][0-9]{0,2})[-–—](10|[1-9])"
 _DIFFICULTY = re.compile(_DIFFICULTIES + r"\Z")
@@ -37,6 +38,7 @@ class BattleReading:
     first_clear: dict | None = None
     banner_level: str | None = None
     banner_visible: bool = False
+    partial: bool = False
 
 
 def _normalize_frame(frame):
@@ -63,6 +65,14 @@ def _has_toolbar(image):
     return cv2.countNonZero(top) >= top.size * .58 and cv2.countNonZero(bottom) >= bottom.size * .5
 
 
+def _has_left_toolbar(image):
+    # The inventory can cover the middle and right of the main window while
+    # leaving the stage badge and the left part of the frame exposed.
+    top = cv2.inRange(image[23:26, 176:243], (163, 200, 220), (201, 232, 252))
+    bottom = cv2.inRange(image[55:58, 14:_LEFT_TOOLBAR_END], (107, 155, 184), (151, 198, 230))
+    return cv2.countNonZero(top) >= top.size * .58 and cv2.countNonZero(bottom) >= bottom.size * .7
+
+
 def _stage_crops(image, gray):
     # The blue plate moves right when the map button unlocks. Its fill is
     # stable while the orange progress and the digits to its right change.
@@ -86,17 +96,36 @@ def _stage_crops(image, gray):
     return [difficulty, digits]
 
 
-def _follower_crops(image, gray):
+def _panel_bottom(image):
+    # Locate the long wood, shadow and outline rails of an overlapping
+    # inventory footer. Below the outline the battle is visible again.
+    top = 70
+    footer = image[top:167, 270:735]
+    width = footer.shape[1]
+    wood = cv2.inRange(footer, (31, 49, 81), (50, 73, 109))
+    shadow = cv2.inRange(footer, (19, 31, 50), (29, 42, 66))
+    outline = cv2.inRange(footer, (24, 21, 23), (35, 32, 35))
+    wood_rows = np.count_nonzero(wood, axis=1) >= width * .8
+    shadow_rows = np.count_nonzero(shadow, axis=1) >= width * .8
+    outline_rows = np.count_nonzero(outline, axis=1) >= width * .8
+    matches = np.flatnonzero(wood_rows[:-6] & shadow_rows[3:-3] & outline_rows[6:])
+    return top + int(matches[-1]) + 10 if matches.size else None
+
+
+def _follower_crops(image, gray, *, partial=False):
     # Follow the dark rounded counter, which moves with the follower in world
     # space rather than occupying a fixed position in the toolbar.
     top = 72
     fill = cv2.inRange(image[top:203, :540], (23, 33, 48), (29, 39, 54))
     _, _, stats, _ = cv2.connectedComponentsWithStats(fill)
+    lower_field = _panel_bottom(image) if partial else None
     crops = []
     for x, y, width, height, area in stats[1:]:
         if not (28 <= width <= 68 and 12 <= height <= 23 and area >= width * height * .42):
             continue
         y += top
+        if partial and x + width >= _LEFT_TOOLBAR_END and (lower_field is None or y < lower_field):
+            continue
         crops.append(gray[y:y + height, x + 1:x + width - 1])
     return crops if len(crops) <= 8 else []
 
@@ -153,6 +182,22 @@ def _settlement_crops(gray, origin):
     return [gray[y + 14:y + 34, max(7, x + 56):min(758, x + 171)],
             gray[y + 37:y + 55, max(7, x + 64):min(758, x + 126)],
             gray[y + 37:y + 55, max(7, x + 145):min(758, x + 207)]]
+
+
+def _defeat_crop(image):
+    # The terminal failure message is a large red line fixed at the center.
+    # Damage numbers, ordinary skill labels and the chapter rollback map
+    # lack this footprint. The matching text is still required by the caller.
+    left, top = 313, 111
+    red = cv2.inRange(image[top:154, left:452], (48, 58, 214), (102, 129, 255))
+    if cv2.countNonZero(red) < 600:
+        return None
+    x, y, width, height = cv2.boundingRect(red)
+    if not (94 <= width <= 124 and 20 <= height <= 33 and
+            abs(left + x + width / 2 - 383) <= 9 and abs(top + y + height / 2 - 133) <= 7):
+        return None
+    glyphs = red[y:y + height, x:x + width]
+    return cv2.copyMakeBorder(glyphs, 3, 3, 4, 4, cv2.BORDER_CONSTANT, value=0)
 
 
 def _text(raw, minimum=.94):
@@ -234,21 +279,30 @@ class BattleVision:
 
     def read(self, frame: np.ndarray | None) -> BattleReading | None:
         image = _normalize_frame(frame)
-        if image is None or not _has_toolbar(image):
+        if image is None:
+            return None
+        partial = not _has_toolbar(image)
+        if partial and not _has_left_toolbar(image):
             return None
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         stage = _stage_crops(image, gray)
-        follower = _follower_crops(image, gray)
-        origin = _settlement_origin(image)
+        if partial and not stage:
+            return None
+        follower = _follower_crops(image, gray, partial=partial)
+        origin = None if partial else _settlement_origin(image)
         banner = _settlement_crops(gray, origin) if origin else []
         first_clear = _first_clear_crop(image, gray, origin) if origin else []
+        defeat = None if partial else _defeat_crop(image)
         lines = stage + follower + banner + first_clear
+        if defeat is not None:
+            lines.append(defeat)
         detected = self.reader._ocr([
             cv2.resize(line, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC) for line in lines
         ]) if lines else []
         stage_end = len(stage)
         follower_end = stage_end + len(follower)
         banner_end = follower_end + len(banner)
+        notice_end = banner_end + len(first_clear)
         difficulty, chapter, number = _stage(detected[:stage_end])
         used, capacity = _follower(detected[stage_end:follower_end])
         sign_reads = detected[follower_end:banner_end]
@@ -259,10 +313,18 @@ class BattleVision:
             # identity without claiming its partially hidden outcome again.
             if prior := _STAGE.fullmatch(_text(sign_reads[0])):
                 sign_level = f"{difficulty} {prior[1]}-{prior[2]}"
-        notice = _first_clear(detected[banner_end:], receipt)
+        notice = _first_clear(detected[banner_end:notice_end], receipt)
         level = f"{difficulty} {chapter}-{number}" if difficulty and chapter else None
-        if level is None and used is None and origin is None:
+        failed = defeat is not None and _text(detected[notice_end]) == "战斗失败"
+        if failed and level:
+            # This overlay has no elapsed time or battle gold. The playfield's
+            # coin pickups belong to a different source than the result.
+            receipt = {"kind": "战败", "level": level, "detail": "战斗失败"}
+            sign_level = level
+            notice = None
+        if level is None and (partial or (used is None and origin is None)):
             return None
         return BattleReading(level=level, difficulty=difficulty, chapter=chapter, stage=number,
                              follower=used, follower_capacity=capacity, banner=receipt, first_clear=notice,
-                             banner_level=sign_level, banner_visible=origin is not None)
+                             banner_level=sign_level, banner_visible=origin is not None or bool(failed and level),
+                             partial=partial)

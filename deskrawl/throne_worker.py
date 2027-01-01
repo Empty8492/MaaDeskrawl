@@ -155,6 +155,9 @@ class ThroneWorker:
                 not any(k in old and k in row and old[k]!=row[k] for k in ("seconds","gold"))):
             row = {**old, **row}
         self._last_banner, self._banner = now, row
+        if not row.get("seconds") and row.get("detail")=="战斗失败":
+            # Death of a single character is not this screen-wide outcome.
+            self.state["result_hint"] = row["level"]+" 战败，等战报核对用时"
         if self._first:
             self._initial_banner = row["kind"], row["level"]
         if getattr(self, "_initial_banner", None) == (row["kind"],row["level"]):
@@ -182,6 +185,9 @@ class ThroneWorker:
         if not level:
             self.state.update(phase="等待有效画面", frame_stale=True, next_at=None, next_kind=None,
                               detail="未确认王座战场，保留上次读数")
+            if now-self._last_panel>3:
+                self._last_panel=now
+                self._passive_panels()
             return
         self._last_frame = now
         self._movement(frame, now)
@@ -218,6 +224,9 @@ class ThroneWorker:
             self._last_panel = now
             self._passive_panels()
         self._plan()
+        if getattr(seen,"partial",False):
+            self._task = None
+            self.state.update(phase="战场部分可见",detail="仅记录可见区域，暂不请求前台",next_at=None,next_kind=None)
 
     def _passive_panels(self):
         # Looking at an already displayed panel gives no permission to navigate it.
@@ -233,7 +242,9 @@ class ThroneWorker:
                 continue
             current[h] = panel
             last = self._seen_panels.get(h)
-            if last == panel and panel.data:
+            if (last and panel.data and last.kind == panel.kind and last.page == panel.page
+                    and all(last.data.get(k)==v for k,v in panel.data.items()
+                            if k not in ("gold","nests","timers","eggs","combat"))):
                 self.accept(panel)
         self._seen_panels = current
 
@@ -255,8 +266,17 @@ class ThroneWorker:
             if "materials" in data:
                 self.ledger.observe_inventory(materials=data["materials"],source="材料背包")
         if panel.kind == "report":
+            data = {key:val for key,val in data.items() if val}
             if data.get("logs"):
-                self._results(self.ledger.observe_logs(data.pop("logs")))
+                rows = [r.copy() for r in data.pop("logs")]
+                difficulty = self.state.get("level","").partition(" ")[0]
+                for row in rows:
+                    if difficulty and row.get("level","")[:1].isdigit():
+                        row["level"] = difficulty+" "+row["level"]
+                self._results(self.ledger.observe_logs(rows))
+                if any(r.get("kind") in ("战败","通关") for r in rows):
+                    self.state.pop("result_hint",None)
+                    self.state["last_result_at"] = snapshot(self.folder).get("last_result_at")
             if data.get("equipment_counts"):
                 self.ledger.observe_inventory(equipment_counts=data["equipment_counts"], source="战利品")
         if panel.page == "nursery":
@@ -302,6 +322,8 @@ class ThroneWorker:
         cfg = self.cfg
         idle = time.monotonic()-self._last_motion
         advice = "保持主线推进，等待下一场结算"
+        if self.state.get("result_hint"):
+            advice=self.state["result_hint"]
         if self._stall:
             death = self._stall.get("first_death") or {}
             advice = self._stall["level"]+" 反复退关，先检查"+(death.get("hero") or "前排")+"的生存与站位"
@@ -314,6 +336,12 @@ class ThroneWorker:
         if type(used) is int and cap and cap-used <= cfg["throne_free"]:
             advice = f"上次确认装备包还剩 {cap-used} 格，请核对仓库余量"
             self._notify("容量提醒",advice)
+        if self.mode=="push" and not self._stall and self._detail.get("skills"):
+            hero = self._detail.get("hero")
+            candidates = [k.split("/")[-1] for k,v in self._detail["skills"].items()
+                          if v.get("price") and v["level"]<self._detail.get("hero_level",0)]
+            if hero and candidates and advice.startswith("保持主线"):
+                advice=hero+"可提升"+"、".join(candidates)+"，下一场复核表现"
         self.state.update(phase="观察战场",detail=advice,advice=advice)
         if self.mode == "observe" or not self.dev.control or self._open:
             if self._open:

@@ -121,7 +121,7 @@ class Panels:
         return None
 
     def _items(self, a, p):
-        name, line = self.read(a, [(217,7,291,37),(17,47,164,79)])
+        name, line = self.read(a, [(217,7,291,37),(48,47,126,80)])
         if (name, line) != ("物品", "编队"):
             return False
         tags = [_yellow(a[363:369, x:x+29]) for x in (26, 73, 121, 168)]
@@ -131,7 +131,7 @@ class Panels:
             return True
         p.page = ("equipment","materials","cards","other")[tab]
         qty, gold, manage, collect = self.read(a, [(174,640,237,666),(65,640,164,666),
-                                                    (393,638,475,667),(409,593,479,620)], .86)
+                                                    (395,636,461,668),(409,593,479,620)], .86)
         if (pair := capacity(qty)) and tab in (0, 1):
             used, cap = pair
             if tab == 0 and cap >= 40 and cap % 10 == 0:
@@ -268,10 +268,13 @@ class Panels:
         skills = {}
         for i in range(2):
             x = i*183
-            name, rank, cost = self.read(a,[(x+257,499,x+382,526),(x+289,522,x+350,546),
-                                             (x+310,641,x+372,666)],.84)
+            name, rank, cost = self.read(a,[(x+257,499,x+382,526),(x+260,517,x+375,549),
+                                             (x+317,641,x+358,667)],.84)
             key = hero+"/"+name
-            rank = re.fullmatch(r"Lv\.?(\d+)", rank,re.I)
+            rank = re.fullmatch(r"Lv\.?(\d+)(?:[·.・]?\d+阶)?", rank,re.I)
+            if not rank:
+                short = self.one(a,(x+289,522,x+350,546),.87)
+                rank = re.fullmatch(r"Lv\.?(\d+)",short,re.I)
             if key not in THRONE_SKILLS or not rank:
                 continue
             price = integer(cost)

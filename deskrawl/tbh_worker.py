@@ -2,6 +2,7 @@
 from pathlib import Path
 from collections import Counter
 from contextlib import closing
+from datetime import datetime
 import sqlite3
 import json
 import os
@@ -13,6 +14,10 @@ import cv2
 from .device import Blocked, DATA, save
 from . import automation, tbh_vision as V
 from .tbh_log import TBHLog, visible_chests, records_panel, log_evidence
+
+
+_PICKUP_LOG_WINDOW = 8
+_RECEIPT_LOG_WINDOW = 45
 
 
 class TBHWorker:
@@ -256,7 +261,7 @@ class TBHWorker:
             return cv2.matchTemplate(area,box,cv2.TM_CCOEFF_NORMED)[0,0]>=.88
         self.dev.click((x,y),same,callback)
 
-    def capture_loot(self,frame,force=False,*,receipt=False):
+    def capture_loot(self,frame,force=False,*,receipt=False,final_receipt=False):
         """Track new records from a saved viewport or contiguous compact messages."""
         from .tbh_log_batch import acquisition
         now=time.monotonic()
@@ -265,13 +270,22 @@ class TBHWorker:
         if self.s['stage'] not in ('idle','scan'):return
         pending=self.s.get('pending')
         wall=time.time()
-        if pending and (pending.get('operation')!='开箱' or not pending.get('log_capture')
-                or not pending.get('sent_at') or not 0<=wall-pending['sent_at']<=(45 if receipt else 8)):
-            return
         checkpoint=(pending if pending else self.s).get('log_checkpoint') or {}
         previous=checkpoint.get('keys')
+        late = False
+        if pending:
+            sent_at = pending.get('sent_at')
+            if pending.get('operation') != '开箱' or not pending.get('log_capture') or not sent_at:
+                return
+            age = wall - sent_at
+            if age < 0:
+                return
+            timeout = _RECEIPT_LOG_WINDOW if receipt or final_receipt else _PICKUP_LOG_WINDOW
+            late = age > timeout
+            if late and (not final_receipt or not previous):
+                return
         view=self.loot_log.harvest_view(frame)
-        keys,events=self.loot_log.harvest_window(view,previous,rebase=not pending)
+        keys,events=self.loot_log.harvest_window(view,previous,rebase=not pending,minimum_overlap=2 if late else 1)
         if keys is None:
             if previous:return
             events=self.loot_log.fresh(frame,now,view)
@@ -279,6 +293,13 @@ class TBHWorker:
             return checkpoint
         rows=[acquisition(e) for e in events if not pending or e.get('channel')=='系统']
         rows=[r for r in rows if r]
+        if late:
+            # A slow bag scan may delay reading the log, but the receipts must
+            # still belong to the original opening window and its visible suffix.
+            minutes = {datetime.fromtimestamp(sent_at + offset).strftime('%H:%M')
+                       for offset in (0, _RECEIPT_LOG_WINDOW)}
+            if not rows or any(row.get('records_time') not in minutes for row in rows):
+                return
         if not rows and keys is None:return
         proof=self.evidence('获得日志' if rows else '日志基线',log_evidence(frame))
         for row in rows:
@@ -457,7 +478,7 @@ class TBHWorker:
             self.capture_loot(im,force=True)
         post_path,post=self.scan_items()
         after_log=self.reveal_log(self.dev.frame())
-        self.capture_loot(after_log,force=True,receipt=True)
+        self.capture_loot(after_log,force=True,final_receipt=True)
         found=self.s['pending'].get('log_rows',[])
         after=post[0]
         gained=after.count(True)-baseline.count(True)
@@ -480,7 +501,7 @@ class TBHWorker:
         stage=self.s['stage']
         if pending:=self.s.get('pending'):
             if (pending.get('operation')=='开箱' and pending.get('sent_at')
-                    and 0<=time.time()-pending['sent_at']<=45 and V.battle(frame)):
+                    and 0<=time.time()-pending['sent_at']<=_RECEIPT_LOG_WINDOW and V.battle(frame)):
                 frame=self.reveal_log(frame)
                 self.capture_loot(frame,force=True,receipt=True)
             return recover(self,self.s['pending'],frame)
