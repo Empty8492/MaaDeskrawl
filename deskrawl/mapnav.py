@@ -244,7 +244,23 @@ def _hovering_gray4(frame: np.ndarray, gray: np.ndarray, region: Rect) -> bool:
         return False
     materials = _near(gray, "hover_materials", 0.85, _shift(title, (-101, 45)))
     drops = _near(gray, "hover_drops", 0.85, _shift(title, (32, 44)))
-    return materials is not None and drops is not None
+    if materials is not None and drops is not None:
+        return True
+    # Compact tooltips put the two headings at different offsets. Keep the
+    # exact title and digit checks, then align the narrow 材料 strokes.
+    if _near(gray, "hover_drops", .93, _shift(title, (86, 44)), (2, 2)) is None:
+        return False
+    ref = _template("hover_materials")
+    x, y = _shift(title, (-65, 45))
+    if ref is None or min(x, y) < 2:
+        return False
+    h, w = ref.shape
+    patch = gray[y-2:y+h+2, x-2:x+w+2]
+    if patch.shape != (h+4, w+4):
+        return False
+    area, glyph = (cv2.resize(im, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+                   for im in (patch, ref))
+    return bool(cv2.matchTemplate(area, glyph, cv2.TM_CCOEFF_NORMED).max() >= .92)
 
 
 def _active_button(frame: np.ndarray, gray: np.ndarray, title: Point) -> Point | None:
@@ -356,7 +372,7 @@ def analyze(frame: np.ndarray) -> MapObservation:
             # Only search the verified terrain pin's own caption rectangle.
             if not result["hover4"]:
                 px,py=point
-                result["hover4"]=_hovering_gray4(frame,gray,(px-59,py-155,px+61,py-116))
+                result["hover4"]=_hovering_gray4(frame,gray,(px-59,py-155,px+61,py-93))
     else:
         x, y = point
         left, top, right, bottom = visible_map

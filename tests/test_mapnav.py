@@ -202,6 +202,21 @@ class MapNavigationTests(unittest.TestCase):
         self.assertFalse(wrong_hover["hover4"])
         self.assertIsNone(wrong_hover["go"])
 
+    def test_compact_hover_above_map_needs_both_headings_and_exact_number(self):
+        frame = _frame(shell=(-480,90),detail=False)
+        for name, x, y in (("hover_name",431,80),("hover_four",516,80),
+                           ("hover_materials",366,125),("hover_drops",517,124)):
+            _paste(frame,name,x,y)
+        from deskrawl import mapnav
+        from unittest.mock import patch
+        with patch.object(mapnav,"_terrain_offset",return_value=(-481,-27)), \
+                patch.object(mapnav,"_visible_check",return_value=True):
+            self.assertTrue(analyze(frame)["hover4"])
+            for x,y in ((366,125),(517,124),(516,80)):
+                missing=frame.copy()
+                missing[y:y+18,x:x+30]=0
+                self.assertFalse(analyze(missing)["hover4"])
+
     def test_map_and_hover_are_recognized_with_hidden_world_map_title(self):
         frame = _frame(detail=False)
         frame[30:62, 420:539] = 0
