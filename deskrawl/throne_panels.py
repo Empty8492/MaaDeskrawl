@@ -42,6 +42,23 @@ def _yellow(a):
     return float(((r > 210) & (g > 155) & (b < 145)).mean())
 
 
+def _pet_name_box(a):
+    # Tight white name line between the quality chips and chapter line.
+    # The former wide box included chapter ascenders and hallucinated names.
+    ink = np.min(a[102:126,350:568],axis=2) > 206
+    columns = np.flatnonzero(ink.sum(axis=0) >= 2)
+    if not len(columns) or columns[0] > 14:
+        return None
+    x = columns[0]
+    end = columns[-1]
+    gaps = np.flatnonzero(np.diff(columns)>8)
+    if len(gaps):
+        end = columns[gaps[0]]
+    if not 29 <= end-x <= 202:
+        return None
+    return (int(350+x-5),99,int(350+end+9),129)
+
+
 def _active_rows(a):
     # The first icon has a gold index, the other three have cream indices
     # with dark digits. Bench heroes and unlock prompts have no such badges.
@@ -49,6 +66,17 @@ def _active_rows(a):
     return (_yellow(badges[0]) > .13 and
             all(float((np.max(b,axis=2)<80).mean())>.20 for b in badges) and
             all(float((np.min(b,axis=2)>185).mean())>.12 for b in badges[1:]))
+
+
+def _active_numbers(a, reader):
+    digits = []
+    for i in range(4):
+        y = i * 79
+        gray = cv2.cvtColor(a[y+59:y+69,26:35], cv2.COLOR_BGR2GRAY)
+        _, glyph = cv2.threshold(gray, 142, 255, cv2.THRESH_BINARY)
+        padded = cv2.copyMakeBorder(glyph, 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=255)
+        digits.append(cv2.resize(padded, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC))
+    return [norm(text) if score >= .90 else "" for text, score in reader._ocr(digits)] == ["1", "2", "3", "4"]
 
 
 def pet_icon(frame):
@@ -238,7 +266,8 @@ class Panels:
             return True
         result, store = self.read(a,[(354,57,630,93),(571,571,728,605)])
         if store == "收入图鉴":
-            pet = self.one(a,(351,100,566,133))
+            box = _pet_name_box(a)
+            pet = self.read(a,[box],.94)[0] if box else ""
             quality, fresh = self.read(a,[(358,64,404,94),(404,65,498,94)],.75)
             p.page = "result"
             if (re.fullmatch(r"[\u4e00-\u9fff]{2,10}",pet) and
@@ -291,13 +320,19 @@ class Panels:
             return True
         p.page = "skills"
         rows = []
-        if _active_rows(a):
+        if _yellow(a[59:77,38:195]) > .60:
+            # The first visible hero name can overlap the lower edge of this
+            # banner. Read only the upper text line, excluding its arrow.
+            hint = cv2.cvtColor(a[60:75,96:148], cv2.COLOR_BGR2GRAY)
+            (text, score), = self.reader._ocr([
+                cv2.resize(hint, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            ])
+            if score >= .86 and (above := re.fullmatch(r"上方([1-4])位", norm(text))):
+                p.data["roster_above"] = int(above[1])
+        elif _active_rows(a) and _active_numbers(a, self.reader):
             visible = self.read(a, [(91,62+i*79,194,93+i*79) for i in range(4)])
             if len(set(visible))==4 and set(visible)<=names:
                 rows = visible
-        elif (_yellow(a[59:77,38:195])>.60 and
-              self.one(a,(98,57,152,78))=="上方4位"):
-            p.buttons["active_team"] = (110,68)
         p.data.update(hero=hero, hero_level=int(lv[1]), roster=rows)
         if integer(gold) is not None:
             p.data["gold"] = integer(gold)

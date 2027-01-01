@@ -77,7 +77,9 @@ class Jobs:
         save(folder/(label+"-latest.png"),frame)
 
     def _read(self, h, kind, *, until=None, test=None, stable=()):
-        end = until or time.monotonic()+10
+        start = time.monotonic()
+        end = until or start+12
+        grace = False
         prior = None
         frame = None
         while True:
@@ -107,6 +109,12 @@ class Jobs:
                         self._evidence(kind, frame)
                         self.last = panel
                         return panel
+                    # OCR can finish a valid first sample just after the
+                    # deadline on a busy machine. Allow one confirmation
+                    # frame, never another click, within a bounded interval.
+                    if not grace and time.monotonic() >= end-.3:
+                        grace = True
+                        end = min(start+24, time.monotonic()+.4)
                     prior = signature
                 else:
                     prior = None
@@ -297,7 +305,7 @@ class Jobs:
             index = nests.index("可破壳")
             self._click(p,"hatch"+str(index),fields=("nests","waiting"),
                         intent=("破壳",str(index+1),dict(nests=nests,waiting=p.data["waiting"]),0))
-            result = self._read(h,"pets",until=time.monotonic()+9,
+            result = self._read(h,"pets",until=time.monotonic()+20,
                                 test=lambda x:x.page=="result" and "register" in x.buttons,
                                 stable=("pet","quality","new"))
             self._click(result,"register",fields=("pet","quality","new"))
@@ -335,19 +343,23 @@ class Jobs:
 
     def heroes(self):
         h = self._show("H","heroes")
-        p = self._read(h,"heroes",stable=("hero","skills"))
+        p = self._read(h,"heroes",stable=("hero","roster","roster_above","skills"))
         self.w.accept(p)
         if p.page!="skills":
             raise Blocked("英雄页不是技能页，保持当前选择")
-        if "active_team" in p.buttons:
-            self._click(p,"active_team",fields=("hero",))
+        initial = p.data["hero"]
+        if p.data.get("roster_above"):
+            self.dev.scroll_heroes_up(h,self.w.panels)
             p = self._read(h,"heroes",test=lambda q:q.page=="skills" and
-                           len(q.data.get("roster",[]))==4,stable=("hero","roster","skills"))
+                           q.data.get("hero")==initial and
+                           not q.data.get("roster_above") and len(q.data.get("roster",[]))==4,
+                           stable=("hero","roster","skills"))
             self.w.accept(p)
         # Include the original selection in the rotation. Otherwise restoring
         # that tab at the end of every visit permanently skips one active hero.
-        initial = p.data["hero"]
         roster = p.data.get("roster",[])
+        if len(roster)!=4 or len(set(roster))!=4:
+            raise Blocked("未核实顶部四名上阵英雄，保持当前选择")
         candidates = [name for name in roster if "hero/"+name in p.buttons]
         selected = None
         if initial in candidates and len(candidates)>1:
@@ -355,7 +367,8 @@ class Jobs:
             if candidates[index]!=initial:
                 selected = candidates[index]
                 self._click(p,"hero/"+selected,fields=("hero","roster"))
-                p = self._read(h,"heroes",test=lambda q:q.data.get("hero")==selected,stable=("hero","skills"))
+                p = self._read(h,"heroes",test=lambda q:q.data.get("hero")==selected
+                               and q.data.get("roster")==roster,stable=("hero","roster","skills"))
                 self.w.accept(p)
             self.w._details(next_hero_index=(index+1)%len(candidates))
         self._upgrade(p,h)

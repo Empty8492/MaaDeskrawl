@@ -10,7 +10,7 @@ from ctypes import wintypes as wt
 import psutil
 
 from .device import (USER, Device, Blocked, Toolkit, Win32Controller, Capture, Input,
-                     process_id, _move_to_screen)
+                     process_id, _move_to_screen, _wheel_at_cursor)
 from .focus import window_class, pointer, manual, system_dialog_open
 
 MAIN = "挂机王座"
@@ -280,3 +280,44 @@ class ThroneDevice:
         if not view.ctrl.post_click(*map(int, xy)).wait().succeeded:
             raise Blocked("王座点击结果不明，需核实")
         self._sent((point.x,point.y))
+
+    def scroll_heroes_up(self, hwnd, panels):
+        """Reveal the start of the verified skill-page roster without clicking it."""
+        view = self._check(hwnd)
+        info = view.info
+        if self._panels != {hwnd: info} or info.title != PANEL or info.pid != self.pid:
+            raise Blocked("无法核实唯一的王座英雄面板")
+
+        def read_roster():
+            panel = panels.identify(view.frame())
+            above = panel.data.get("roster_above") if panel else None
+            if (not panel or panel.kind != "heroes" or panel.page != "skills"
+                    or not panel.data.get("hero") or panel.data.get("roster")
+                    or type(above) is not int or not 1 <= above <= 4):
+                raise Blocked("未核实英雄技能页的上方名单提示")
+            return panel
+
+        before = read_roster()
+        xy = (round(155 * before.scale), round(350 * before.scale))
+        if not all(0 <= v < n for v, n in zip(xy, view.size)):
+            raise Blocked("英雄名单滚轮位置越界")
+        point = view.point(xy)
+        screen = point.x, point.y
+        self._permission()
+        _move_to_screen(*screen)
+        self._sent(screen)
+        time.sleep(.15)
+        self._permission()
+        if not view.owns(xy):
+            raise Blocked("英雄名单滚轮位置被其他窗口遮挡")
+        current = read_roster()
+        if (current.scale != before.scale or current.data.get("hero") != before.data.get("hero")
+                or current.data["roster_above"] != before.data["roster_above"]):
+            raise Blocked("英雄名单悬停后已变化，保留现场")
+        if (self._check(hwnd) is not view or self._panels != {hwnd: info}
+                or not view.owns(xy) or pointer() != screen):
+            raise Blocked("英雄名单滚轮位置已变化")
+        self._permission()
+        if not _wheel_at_cursor(4):
+            raise Blocked("英雄名单向上滚动未确认")
+        self._sent(screen)

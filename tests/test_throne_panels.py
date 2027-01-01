@@ -25,6 +25,64 @@ def mark(frame, segments, color):
 X_STROKES = (((-6, -6), (6, 6)), ((-6, 6), (6, -6)))
 
 
+class HeroRosterTests(unittest.TestCase):
+    def setUp(self):
+        self.reader = Mock()
+        self.panels = Panels(self.reader)
+        self.frame = hero_frame()
+        mark(self.frame, X_STROKES, (221, 240, 248))
+        self.frame[700:717,390:401] = (55, 210, 240)
+
+    def replies(self, *middle):
+        lines = [("英雄", "英雄·技能", "圣光祭司", "Lv.13/30", "16252"), *middle,
+                 ("圣光束缚", "Lv.12", "82"), ("圣光鼓舞", "Lv.12", "82")]
+        self.reader._ocr.side_effect = [[(s, .99) for s in row] for row in lines]
+
+    def test_yellow_above_hint_exposes_scroll_evidence_without_clicks(self):
+        self.frame[59:77,38:195] = (55, 210, 240)
+        for count in (2, 4):
+            with self.subTest(count=count):
+                self.replies((f"上方 {count} 位",))
+                panel = self.panels.identify(self.frame)
+                self.assertEqual(panel.page, "skills")
+                self.assertEqual(panel.data["roster_above"], count)
+                self.assertEqual(panel.data["roster"], [])
+                self.assertEqual(set(panel.buttons), {"close"})
+
+    def test_unverified_hint_does_not_enable_scroll_or_skill_targets(self):
+        self.replies()
+        panel = self.panels.identify(self.frame)
+        self.assertNotIn("roster_above", panel.data)
+        self.assertEqual(set(panel.buttons), {"close"})
+
+        self.frame[59:77,38:195] = (55, 210, 240)
+        self.replies(("上方20位",))
+        panel = self.panels.identify(self.frame)
+        self.assertNotIn("roster_above", panel.data)
+        self.assertEqual(set(panel.buttons), {"close"})
+
+    def test_only_four_numbered_active_heroes_unlock_targets(self):
+        self.frame[57:70,25:38] = (55, 210, 240)
+        for i in (1, 2, 3):
+            self.frame[57+i*79:70+i*79,25:38] = (221, 240, 248)
+        names = ("狂战士", "赤焰法师", "圣光祭司", "暗夜游侠")
+        self.replies(("1", "2", "3", "4"), names)
+        panel = self.panels.identify(self.frame)
+        self.assertEqual(panel.data["roster"], list(names))
+        self.assertIn("hero/圣光祭司", panel.buttons)
+        self.assertIn("skill/圣光祭司/圣光束缚", panel.buttons)
+
+        self.replies(("3", "4", "1", "2"))
+        panel = self.panels.identify(self.frame)
+        self.assertEqual(panel.data["roster"], [])
+        self.assertEqual(set(panel.buttons), {"close"})
+
+        self.replies(("1", "2", "3", "4"), ("狂战士", "赤焰法师", "圣光祭司", "圣光祭司"))
+        panel = self.panels.identify(self.frame)
+        self.assertEqual(panel.data["roster"], [])
+        self.assertEqual(set(panel.buttons), {"close"})
+
+
 class CloseMarkTests(unittest.TestCase):
     def test_bench_selection_cannot_supply_the_four_team_indices(self):
         frame = hero_frame()

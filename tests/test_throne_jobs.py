@@ -47,7 +47,8 @@ class JobsTest(TestCase):
         self.job._new=Mock(return_value=9)
 
     def skill(self, price=60, gold=161, level=7):
-        return Panel("heroes","skills",1,dict(hero="狂战士",gold=gold,skills={
+        return Panel("heroes","skills",1,dict(hero="狂战士",gold=gold,
+                     roster=["狂战士","圣光祭司","赤焰法师","暗夜游侠"],skills={
             "狂战士/战吼":dict(level=level,price=price)}),{"skill/狂战士/战吼":(498,655)})
 
     def test_budget_one_action_and_exact_receipt(self):
@@ -65,12 +66,22 @@ class JobsTest(TestCase):
     def test_selected_hero_also_gets_a_turn(self):
         self.job.created=[(9,"heroes")]
         p=self.skill()
-        p.data["roster"]=["狂战士","圣光祭司"]
         p.buttons.update({"hero/狂战士":(109,84),"hero/圣光祭司":(109,163)})
         self.job._read=Mock(side_effect=[p,self.skill(gold=101, level=8)])
         self.job.perform("开荒")
         self.assertEqual(self.calls,[(498,655)])
         self.assertEqual(self.w._detail["next_hero_index"],1)
+
+    def test_scrolled_roster_requires_fresh_top_before_any_upgrade(self):
+        self.job.created=[(9,"heroes")]
+        p=self.skill()
+        p.data.update(roster_above=2,roster=[])
+        self.job._read=Mock(side_effect=[p,Blocked("未回到顶部")])
+        with self.assertRaises(Blocked):
+            self.job.perform("开荒")
+        self.dev.scroll_heroes_up.assert_called_once_with(9,self.w.panels)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.w.ledger.pending_action())
 
     def test_ambiguous_gold_changes_stay_pending(self):
         self.job.created=[(9,"heroes")]
@@ -99,7 +110,7 @@ class JobsTest(TestCase):
     def test_floor_budget_breakthrough_and_other_heroes(self):
         self.job.created=[(9,"heroes")]
         for p in (self.skill(price=65),self.skill(gold=153),self.skill(price=None),
-                  Panel("heroes","skills",1,dict(hero="圣光祭司",skills={}))):
+                  Panel("heroes","skills",1,dict(hero="圣光祭司",roster=self.skill().data["roster"],skills={}))):
             self.job._read=Mock(return_value=p)
             self.job.perform("开荒")
         self.assertFalse(self.calls)
