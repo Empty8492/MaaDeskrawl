@@ -9,6 +9,37 @@ from deskrawl.device import Blocked
 
 
 class ChestJobTests(TestCase):
+    def test_rejected_preflight_only_recovers_an_unsubmitted_gray_switch(self):
+        from deskrawl.bulk_sale import UNVERIFIED_BASELINE
+        w=Mock(target="gray4",state={})
+        f=w.farm
+        f.mode="rift50"
+        f.last_count=14
+        task=dict(active=True,daily=True,step="bulk",town=True,batch=1,bulk_equipment=True)
+        original=dict(stage="warehouse_chests",returned=True,initial=3,baseline=[0,1,2],
+                      protected_baseline=[0],new_slots={"3":"original"})
+        for fields,updates in [
+                ({"pending_item":{"key":"pending"}},{}),({"navigation_intent":{"kind":"回城"}},{}),
+                ({"pickup_intent":{"sent":True}},{}),({"pending_deposit":{"slot":9}},{}),
+                ({"bulk_checked":["0.0"]},{}),({},{"intent":{"kind":"store_all"}}),
+                ({},{"daily":False}),({},{"step":"after_bulk"}),({},{"sold":1})]:
+            f.session=dict(original,**fields,chest_job=dict(task,**updates))
+            self.assertFalse(job.combat_recovery.queue(w,UNVERIFIED_BASELINE))
+            self.assertTrue(f.session["chest_job"]["active"])
+        f.session=dict(original,chest_job=task.copy())
+        self.assertFalse(job.combat_recovery.queue(w,"一键出售回执待核"))
+        w.target="rift50"
+        self.assertFalse(job.combat_recovery.queue(w,UNVERIFIED_BASELINE))
+        w.target="gray4"
+        f.stash.advance.assert_not_called()
+        self.assertTrue(job.combat_recovery.queue(w,UNVERIFIED_BASELINE))
+        self.assertFalse(f.session["chest_job"]["active"])
+        self.assertEqual(f.stash.advance.call_args.args,("recover_gray",))
+        self.assertEqual(f.session["new_slots"],{"3":"original"})
+        self.assertEqual(f.session["baseline"],[0,1,2])
+        w.dev.key.assert_not_called()
+        w.dev.click.assert_not_called()
+
     def test_review_recovers_covered_bag_by_parking_only(self):
         w=Mock()
         f=w.farm

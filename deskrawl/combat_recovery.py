@@ -32,12 +32,33 @@ def clear_town(frame):
             and not channel(frame) and bool(roof(frame)))
 
 
+def _unsubmitted_switch(w, reason):
+    """A refused preflight may leave the shop only to finish a requested switch."""
+    from .bulk_sale import UNVERIFIED_BASELINE
+    f=w.farm
+    s=f.session
+    j=s.get("chest_job") or {}
+    return (reason==UNVERIFIED_BASELINE and s.get("stage")=="warehouse_chests"
+            and f.mode=="rift50" and w.target=="gray4" and s.get("returned")
+            and type(f.last_count) is int and 0<f.last_count<60
+            and j.get("daily") and j.get("active") and j.get("batch")==1
+            and j.get("step")=="bulk" and j.get("town") and j.get("bulk_equipment")
+            and not any(j.get(k) for k in ("intent","pending_boxes","opened","taken","sold","salvaged","stored"))
+            and not any(s.get(k) for k in (*IN_FLIGHT,"navigation_intent","field_burst","chest_check",
+                                           "bulk_checked","sold","receipts","stash_plan","bag_rearranged")))
+
+
 def queue(w, reason):
     """Persist only the need to observe. Do not consume a map change yet."""
     f = w.farm
-    if not f or not eligible(f.session):
+    if not f:
         return False
     s = f.session
+    if not eligible(s):
+        if not _unsubmitted_switch(w,reason):
+            return False
+        # No sale was submitted. Keep the inventory and source records intact.
+        s["chest_job"].update(active=False,phase="保留背包，切换灰 4",detail=reason)
     stage = s.get("previous") if s["stage"] == "hold" else s["stage"]
     if stage == "arrival" and s.get("recovery_reason"):
         # A delayed arrival must not cause another travel submission.

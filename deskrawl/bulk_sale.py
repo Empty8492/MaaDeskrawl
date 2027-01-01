@@ -11,6 +11,7 @@ from .farm import pause, stamp
 from .itemcheck import icon, point
 
 SELL=(1107,998)
+UNVERIFIED_BASELINE='背包存在未经授权的原有物品，一键出售已停用'
 
 def generation_id(s):
     return f"{s.get('batch',0)}.{len(s.get('opened',[]))}"
@@ -104,7 +105,7 @@ def run(app):
     prefix=protected_bag.prefix(s)
     if not (warehouse_batch(s,first,g0.occupied) if s.get('stage')=='warehouse_chests'
             else eligible_baseline(s,first,g0.occupied)):
-        raise Blocked('背包存在未经授权的原有物品，一键出售已停用')
+        raise Blocked(UNVERIFIED_BASELINE)
     if prefix==1 and not all(itemcheck.origin(app,i,pre,shop=True) for i in g0.occupied if i):
         raise Blocked('未逐格核实本趟拾取来源，不执行一键出售')
     money0=balance(app,first)
