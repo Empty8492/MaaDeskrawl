@@ -303,6 +303,23 @@ class ForgeTests(unittest.TestCase):
             cell[-12:-2, -17:-12] = (221, 240, 248)
             self.assertEqual(_badge(cell).shape[1], 72)
 
+    def test_narrow_badge_plate_excludes_art_but_keeps_baseline_digits(self):
+        for size in (65, 83):
+            with self.subTest(size=size):
+                pale = (221, 240, 248)
+                cell = np.full((size, size, 3), (45, 86, 54), dtype=np.uint8)
+                cell[-13:-1, -13:] = (26, 32, 42)
+                cell[-11:-1, -8:-3] = pale
+                cell[-12:-8, -25:-15] = pale
+                self.assertEqual(_badge(cell).shape[1], 33)
+
+                prefix = cell.copy()
+                prefix[-11:-1, -17:-13] = pale
+                self.assertEqual(_badge(prefix).shape[1], 72)
+
+                cell[-13:-1, -21:-13] = (26, 32, 42)
+                self.assertEqual(_badge(cell).shape[1], 72)
+
 
 class InventorySmithIconTests(unittest.TestCase):
     def test_requires_the_anvil_shape_inside_the_inventory_controls(self):

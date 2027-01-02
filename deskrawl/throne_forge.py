@@ -177,9 +177,30 @@ def _badge(cell):
     # digit positions in the ink check before trimming, so 11 cannot become 1.
     ink = (cell[size - 13:size - 1, size - 28:size].min(axis=2) > 155).astype(np.uint8)
     left, _, width, height = cv2.boundingRect(ink)
-    if left >= 17 and 4 <= width <= 10 and 7 <= height <= 12:
+    if (left >= 17 and 4 <= width <= 10 and 7 <= height <= 12) or _single_digit_plate(cell):
         gray = gray[3:, -11:]
     return cv2.resize(gray, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+
+
+def _single_digit_plate(cell):
+    # The dark level plate widens with its digits. Require the native narrow
+    # plate and a single baseline-aligned glyph before discarding bright art.
+    part = cell[-17:, -31:]
+    ph, pw = part.shape[:2]
+    b, g, r = np.moveaxis(part.astype(np.int16), -1, 0)
+    shade = cv2.inRange(part, (20, 27, 36), (32, 38, 48)) != 0
+    shade &= (r - g >= 6) & (g - b >= 3)
+    stats = cv2.connectedComponentsWithStats(shade.astype(np.uint8))[2][1:]
+    limit = 15 if len(cell) == 65 else 17
+    plates = [x for x, y, width, height, area in stats if
+              10 <= width <= limit and 9 <= height <= 16 and area >= 48
+              and y + height >= ph - 3 and x + width >= pw - 2]
+    if len(plates) != 1:
+        return False
+    light = (part.min(axis=2) > 155).astype(np.uint8)
+    stats = cv2.connectedComponentsWithStats(light)[2][1:]
+    glyphs = [x for x, y, width, height, _ in stats if width >= 3 and height >= 7 and y + height >= ph - 3]
+    return len(glyphs) == 1 and glyphs[0] >= pw - 11
 
 
 def _signature(cell):
