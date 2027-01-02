@@ -57,8 +57,19 @@ class OpenMarket(TestCase):
              patch.object(town,"analyze",return_value=corner):
             job.do_map(market())
             job.do_map(market())
-        app.dev.ctrl.post_swipe.assert_called_once_with(794,556,1124,796,620)
+        app.dev.ctrl.post_swipe.assert_called_once_with(1028,642,1348,858,620)
         app.dev.click.assert_not_called()
+
+    def test_other_map_tooltip_only_allows_moving_away(self):
+        from deskrawl.mapnav import _template
+        g=np.zeros((1068,1920),dtype=np.uint8)
+        for key,l in (("hover_materials",681),("hover_drops",832)):
+            ref=_template(key)
+            h,w=ref.shape
+            g[458:458+h,l:l+w]=ref
+        self.assertTrue(town._map_tooltip(g))
+        g[:,832:]=0
+        self.assertFalse(town._map_tooltip(g))
 
     def test_new_menu_rechecks_title_trade_and_exit_at_one_position(self):
         im=market()

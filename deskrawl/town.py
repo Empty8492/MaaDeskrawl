@@ -182,17 +182,33 @@ def chest_hover(frame,point):
 
 
 def uncover_difficulty(dev,frame,info):
-    """Only move off a verified gray-4 tooltip. Never infer difficulty underneath it."""
+    """Move off a map tooltip. This alone never confirms a node or difficulty."""
     if not info['map'] or info['inferno']:
         return False
     from .mapnav import _hovering_gray4
     gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
-    if (vis.locate(frame,'nodehover',(359,230,1030,537))[0]>.82
-            and _hovering_gray4(frame,gray,(410,268,999,517)) and dev.owns((959,390))):
+    if (dev.owns((959,390)) and
+            ((vis.locate(frame,'nodehover',(359,230,1030,537))[0]>.82
+              and _hovering_gray4(frame,gray,(410,268,999,517))) or _map_tooltip(gray))):
         dev.hover((959,390))
         pause(.45)
         return True
     return False
+
+
+def _map_tooltip(gray):
+    from .mapnav import _template
+    area=gray[316:590,380:1100]
+    pts=[]
+    for key in ("hover_materials","hover_drops"):
+        ref=_template(key)
+        if ref is None or area.shape[0]<ref.shape[0] or area.shape[1]<ref.shape[1]:
+            return False
+        _,score,_,point=cv2.minMaxLoc(cv2.matchTemplate(area,ref,cv2.TM_CCOEFF_NORMED))
+        if score<.80:
+            return False
+        pts.append(point)
+    return abs(pts[1][0]-pts[0][0]-151)<=2 and abs(pts[0][1]-pts[1][1])<=3
 
 
 def corner_pin(info):
@@ -515,7 +531,9 @@ class Town:
         if corner_pin(info):
             if self.s.get('corner_adjusted'):
                 return self.wait_state("灰 4 标记仍遮挡难度，未重复拖动")
-            start,end=(794,556),(1124,796)
+            # Start to the right of the volcanic nodes. A handle over a
+            # nearby pin would raise another tooltip above the difficulty.
+            start,end=(1028,642),(1348,858)
             self.dev.hover(start)
             check=analyze(self.app.frame())
             if (not self.dev.owns(start) or not self.dev.owns(end)
