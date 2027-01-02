@@ -8,11 +8,19 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from deskrawl import automation, tbh_actions, tbh_cube, tbh_vision as vision
+from deskrawl.device import Blocked
 from deskrawl.tbh_worker import TBHWorker
 
 
 def bag(used):
     return (True,) * used + (False,) * (104 - used)
+
+
+def stamp(frame, name, center):
+    glyph = vision.template(name)
+    height, width = glyph.shape[:2]
+    x, y = center[0] - width // 2, center[1] - height // 2
+    frame[y:y + height, x:x + width] = glyph
 
 
 class AutoCorrodeTests(unittest.TestCase):
@@ -98,6 +106,69 @@ class AutoCorrodeTests(unittest.TestCase):
             self.assertEqual(self.w.s['visited'], [2])
             self.assertEqual(deposit.call_count, 2)
             corrode.assert_not_called()
+
+    def test_folded_hero_is_reopened_in_a_separate_turn_before_the_cube(self):
+        self.switch(True)
+        self.w.persist(stage='corrode', last_receipt={'operation': '开箱'})
+        self.w.text.words = Mock(return_value=[])
+        folded = np.zeros((1115, 1212, 3), np.uint8)
+        shown = np.zeros_like(folded)
+        expand, cube = (818, 1003), (636, 803)
+        stamp(folded, 'panels-expand', expand)
+        stamp(shown, 'hero', (606, 331))
+        stamp(shown, 'bagtab', (486, 741))
+        stamp(shown, 'cube-core', cube)
+        self.dev.frame.return_value = folded
+
+        self.assertFalse(self.w.act(pickup=True))
+        self.dev.click.assert_called_once()
+        point, still_folded = self.dev.click.call_args.args
+        self.assertEqual(point, expand)
+        self.assertTrue(still_folded(folded))
+        self.assertFalse(still_folded(shown))
+        contradictory = folded.copy()
+        stamp(contradictory, 'panels-collapse', (600, 1003))
+        self.assertFalse(still_folded(contradictory))
+        bank_open = folded.copy()
+        stamp(bank_open, 'bank', (202, 331))
+        self.assertFalse(still_folded(bank_open))
+
+        self.dev.click.reset_mock()
+        self.dev.frame.return_value = shown
+        self.assertFalse(self.w.act())
+        self.dev.click.assert_called_once()
+        point, verify, on_send = self.dev.click.call_args.args
+        self.assertEqual(point, cube)
+        self.assertTrue(verify(shown))
+        self.assertFalse(verify(folded))
+        self.assertIsNone(on_send)
+        self.assertIsNone(self.w.s.get('pending'))
+        self.assertEqual(self.w.s['last_receipt']['operation'], '开箱')
+        self.dev.key.assert_not_called()
+
+    def test_unknown_layout_and_unresolved_corrosion_keep_their_state(self):
+        self.switch(True)
+        self.w.persist(stage='corrode')
+        self.w.text.words = Mock(return_value=[])
+        with self.assertRaises(Blocked):
+            self.w.act()
+
+        folded = np.zeros((1115, 1212, 3), np.uint8)
+        stamp(folded, 'panels-expand', (818, 1003))
+        self.dev.frame.return_value = folded
+        self.w.persist(fill_sent=True)
+        with self.assertRaises(Blocked):
+            self.w.act()
+        self.assertTrue(self.w.s['fill_sent'])
+
+        pending = {'operation': '腐蚀', 'when': time.time()}
+        self.w.persist(pending=pending)
+        with patch.object(tbh_actions, 'recover', return_value=False) as recover:
+            self.assertFalse(self.w.act())
+            recover.assert_called_once_with(self.w, pending, folded)
+        self.assertEqual(self.w.s['pending'], pending)
+        self.dev.click.assert_not_called()
+        self.dev.key.assert_not_called()
 
     def test_recover_legacy_open_uses_actual_capacity_and_does_not_press_space(self):
         self.w.bag = Mock(return_value=bag(90))

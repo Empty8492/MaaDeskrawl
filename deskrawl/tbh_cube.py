@@ -143,6 +143,23 @@ def run(w,f):
         return current_cube(w,f)
     if native_batch(w,f):return False
     if not panel(f):
+        if V.hero(f) is None:
+            # The post-pickup log can fold the hero. Recheck the toolbar on the next turn.
+            height, width = f.shape[:2]
+            strip = (0, max(0, height - 230), width, height)
+            expand = V.locate(f, 'panels-expand', strip, .97)
+
+            def still_folded(im):
+                return (not (w.s.get('pending') or w.s.get('fill_sent') or w.s.get('result_next_stage'))
+                        and V.near(im, 'panels-expand', expand, 4, .97)
+                        and not V.locate(im, 'panels-collapse', strip, .97)
+                        and V.hero(im) is None and not V.locate(im, 'bank')
+                        and not panel(im) and result_box(im) is None)
+
+            if not expand or not still_folded(f):
+                raise Blocked('未核实英雄面板收起状态，未打开魔方')
+            _corrosion_click(w, w.dev.click, expand, still_folded)
+            return False
         _corrosion_click(w,w.click_tpl,'cube',f,lambda im:V.hero(im) is not None)
         return False
     if not V.locate(f,'cube-corrosion-mode'):
