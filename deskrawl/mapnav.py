@@ -367,8 +367,14 @@ def _hovering_gray4(frame: np.ndarray, gray: np.ndarray, region: Rect) -> bool:
         return True
     # Compact tooltips put the two headings at different offsets. Keep the
     # exact title and digit checks, then align the narrow 材料 strokes.
-    if _near(gray, "hover_drops", .93, _shift(title, (86, 44)), (2, 2)) is None:
-        return False
+    drop_point = _shift(title, (86, 44))
+    if _near(gray, "hover_drops", .93, drop_point, (2, 2)) is None:
+        # On a fractional camera offset the compact two-column tooltip
+        # shifts both headings. Check all four anchors at subpixel scale.
+        return all(_registered(gray, _template(name), _shift(title, delta), threshold)
+                   for name, delta, threshold in (
+                       ("hover_name", (0, 0), .96), ("hover_four", (85, 0), .97),
+                       ("hover_drops", (86, 44), .95), ("hover_materials", (-65, 45), .93)))
     ref = _template("hover_materials")
     x, y = _shift(title, (-65, 45))
     if ref is None or min(x, y) < 2:

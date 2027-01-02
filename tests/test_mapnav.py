@@ -272,6 +272,26 @@ class MapNavigationTests(unittest.TestCase):
                 missing[y:y+18,x:x+30]=0
                 self.assertFalse(analyze(missing)["hover4"])
 
+    def test_compact_hover_subpixel_registration_checks_all_four_anchors(self):
+        from deskrawl import mapnav
+        from unittest.mock import patch
+        frame = _frame(shell=(-480,90),detail=False)
+        anchors = (("hover_name",431,80),("hover_four",516,80),
+                   ("hover_materials",366,125),("hover_drops",517,124))
+        for name, x, y in anchors:
+            _paste(frame,name,x,y)
+        original = mapnav._near
+        def fractional(gray, name, *args, **kwargs):
+            return None if name == "hover_drops" else original(gray, name, *args, **kwargs)
+        def check(im):
+            return mapnav._hovering_gray4(im,cv2.cvtColor(im,cv2.COLOR_BGR2GRAY),(350,65,600,160))
+        with patch.object(mapnav,"_near",side_effect=fractional):
+            self.assertTrue(check(frame))
+            for name, x, y in anchors:
+                missing=frame.copy()
+                missing[y:y+18,x:x+28]=0
+                self.assertFalse(check(missing),name)
+
     def test_realm_recovers_fractional_frame_only_with_both_anchors(self):
         from deskrawl import mapnav
         frame = _frame(detail=False)
