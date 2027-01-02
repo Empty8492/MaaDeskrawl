@@ -729,6 +729,40 @@ def _sealed_bank(w,frame,info):
     move(w,'bank','本趟宝箱逐件入库',f'已核对 {len(j["reviewed"])} 格')
 
 
+def _resume_closed_bank(w,frame):
+    """Recover a closed UI after a verified deposit, never repeat a transfer."""
+    f=w.farm
+    s=f.session
+    j=s["chest_job"]
+    records=s.get("receipts") or []
+    if (not j.get("daily") or not j.get("sealed_only") or not j.get("active")
+            or j.get("step")!="bank" or f.mode!="gray4" or w.target!="gray4"
+            or not records or not s.get("returned") or not s.get("stash_pages")
+            or any(s.get(k) for k in (*BUSY,"stash_plan","field_burst","bag_rearranged"))
+            or any(j.get(k) for k in ("intent","pending_boxes","queue","allow_store_all"))
+            or j.get("reopened_at_count")==len(records)
+            or not isinstance(records[-1],dict)):
+        return False
+    last=records[-1].get("after") or {}
+    if (last.get("bag")!=f.last_count or f.last_count!=s.get("used")
+            or last.get("occupied")!=s["stash_pages"].get(str(last.get("page")))
+            or last.get("page") not in range(1,9) or type(last.get("occupied")) is not int):
+        return False
+    def anchor(im):
+        if (town.right_panel(im) or merchant.shop(im) or merchant.trade_menu(im)
+                or not combat_recovery.clear_town(im)):
+            return None
+        return town.market_vault(im)
+    point=anchor(frame)
+    if not point:
+        return False
+    pause(.4)
+    if anchor(f.frame())!=point:
+        raise Blocked("仓库关闭后集市画面变化，等待复核")
+    move(w,"town","重新定位储物箱","保留已核入库凭据，重新核对仓页",reopened_at_count=len(records))
+    return True
+
+
 def _enter_bank(w):
     f=w.farm
     s=f.session
@@ -819,7 +853,8 @@ def step(w,frame):
     elif phase=="town":
         Bank(f).do_town(frame)
     elif phase=="bank":
-        _enter_bank(w)
+        if not _resume_closed_bank(w,frame):
+            _enter_bank(w)
     elif phase=="look":
         _look(w,frame)
     elif phase=="prepare":

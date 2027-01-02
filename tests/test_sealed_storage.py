@@ -26,6 +26,32 @@ class SealedStorageTests(unittest.TestCase):
         self.f.last_count = 60
         self.entry = dict(name="银色宝箱", quality="优秀宝箱", source_key=self.s['new_slots']['21'])
 
+    def test_closed_bank_continues_only_after_a_known_receipt(self):
+        job=chest_job
+        self.job.update(sealed_only=True,step="bank",queue=[],reviewed=["8"])
+        self.s.update(receipts=[{"after":{"bag":55,"page":8,"occupied":40}}],
+                      stash_pages={"8":40},used=55)
+        self.f.last_count=55
+        with patch.object(job.town,"market_vault",return_value=(1255,940)), \
+             patch.object(job.combat_recovery,"clear_town",return_value=True), \
+             patch.object(job.town,"right_panel",return_value=False), \
+             patch.object(merchant,"shop",return_value=False), \
+             patch.object(merchant,"trade_menu",return_value=False), \
+             patch.object(job,"pause"),patch.object(job,"move") as move:
+            for key in ("pending_item","pending_deposit","pickup_intent","navigation_intent","stash_plan"):
+                self.s[key]={"unknown":1}
+                self.assertFalse(job._resume_closed_bank(self.w,None))
+                self.s.pop(key)
+            self.s["stash_pages"]["8"]=41
+            self.assertFalse(job._resume_closed_bank(self.w,None))
+            self.s["stash_pages"]["8"]=40
+            self.assertTrue(job._resume_closed_bank(self.w,None))
+            self.assertEqual(move.call_args.args[1],"town")
+            self.job["reopened_at_count"]=1
+            self.assertFalse(job._resume_closed_bank(self.w,None))
+            self.assertEqual(self.job["reviewed"],["8"])
+            self.f.dev.click.assert_not_called()
+
     def test_off_accepts_all_known_chest_grades_without_using_contents(self):
         for name, (grade, _) in FREE_CHESTS.items():
             with self.subTest(name=name), patch.object(daily_chests, 'enabled', return_value=False):
