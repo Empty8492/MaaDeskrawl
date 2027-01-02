@@ -32,6 +32,26 @@ def _world_map(points=(), *, inferno=True):
     return frame
 
 
+def _coastal_map(offset=(-934, -519), *, volcano_check=True, coast=True, ring_shift=0):
+    frame = _world_map()
+    land, water = (33, 80, 110), (78, 81, 52)
+    for points, color in ((mapnav._COAST_LAND, land), (mapnav._COAST_WATER, water if coast else land)):
+        for point in points:
+            x, y = mapnav._shift(point, offset)
+            frame[y-14:y+15, x-14:x+15] = color
+    x1, y1 = mapnav._shift(mapnav._COAST_RINGS[0], offset)
+    x2, y2 = mapnav._shift(mapnav._COAST_RINGS[1], offset)
+    pins = [(x1, y1), (x2 + ring_shift, y2)]
+    for point in pins:
+        cv2.circle(frame, point, 16, (141, 141, 141), -1)
+    if volcano_check:
+        pins.append(mapnav._shift(mapnav._COAST_VOLCANO_PIN, offset))
+    for x, y in pins:
+        cv2.line(frame, (x-6, y), (x-2, y+4), (26, 185, 46), 2)
+        cv2.line(frame, (x-2, y+4), (x+7, y-5), (26, 185, 46), 2)
+    return frame
+
+
 class MarketMapTest(unittest.TestCase):
     def test_colored_stage_ring_does_not_become_a_white_character(self):
         frame=_world_map(((409,289),(393,462),(183,598),(162,443)))
@@ -107,6 +127,25 @@ class MarketMapTest(unittest.TestCase):
         self.assertIsNone(info["pan"])
         self.assertFalse(info["gray4"] or info["hover4"])
         self.assertIsNone(info["go"])
+
+    def test_coastal_view_keeps_the_verified_direction_as_the_map_moves(self):
+        for offset, direction in (((-934, -519), (1, 1)), ((-604, -279), (0, 1))):
+            with self.subTest(offset=offset):
+                info = mapnav.analyze(_coastal_map(offset))
+                self.assertTrue(info["map"] and info["inferno"])
+                self.assertEqual(info["pan"], direction)
+                self.assertIsNone(info["node"])
+                self.assertIsNone(info["go"])
+                self.assertEqual(info["candidates"], [])
+
+    def test_coastal_view_requires_third_green_check_and_shoreline(self):
+        for parameters in ({"volcano_check": False}, {"coast": False}, {"ring_shift": 7}):
+            with self.subTest(parameters=parameters):
+                self.assertIsNone(mapnav.analyze(_coastal_map(**parameters))["pan"])
+        frame = _coastal_map()
+        x, y = mapnav._shift(mapnav._COAST_RINGS[0], (-934, -519))
+        cv2.circle(frame, (x, y), 16, (141, 141, 141), -1)
+        self.assertIsNone(mapnav.analyze(frame)["pan"])
 
     def test_snowtown_keeps_its_existing_shortcut(self):
         frame = _world_map(((422, 147), (569, 103), (278, 315)))

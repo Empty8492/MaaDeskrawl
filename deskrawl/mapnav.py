@@ -45,17 +45,23 @@ _TERRAIN = {
 # The live world-map marker at (960, 666) was independently confirmed by its
 # hover card and selected detail. Terrain alignment places it here in the reference.
 _GRAY4_PIN = (961, 224)
+_COAST_VOLCANO_PIN = (1003, 606)
 _VOLCANO_PINS = (
-    _GRAY4_PIN, (1142, 247), (1294, 220), (1003, 606), (1075, 295),
+    _GRAY4_PIN, (1142, 247), (1294, 220), _COAST_VOLCANO_PIN, (1075, 295),
     (1226, 343), (1059, 376), (1173, 422), (1025, 462),
 )
+# Along the channel east of the volcano the viewport can cut off the western
+# rings. These two ordinary stages have a third landmark on the volcanic side.
+_COAST_RINGS = ((1179, 689), (1163, 861))
+_COAST_LAND = ((1090, 744), (1205, 744), (1230, 789), (1130, 834))
+_COAST_WATER = ((1230, 744), (1275, 789), (1350, 834))
 # Ordinary stage rings in Kings Woods, Kings Woods South, and Crimson Valley,
 # at the same terrain scale as _GRAY4_PIN. They cover the route from Aldenreach
 # while the volcano terrain is out of view.
 _MARKET_STAGE_MARKS = (
     (1851, 1027), (1851, 870), (1998, 983), (2273, 1064),
     (1708, 1194), (1690, 1318), (1822, 1331), (2057, 1315), (2193, 1391),
-    (1179, 689), (1163, 861), (953, 998), (932, 843), (953, 713),
+    *_COAST_RINGS, (953, 998), (932, 843), (953, 713),
 )
 
 
@@ -439,6 +445,49 @@ def _pan_toward(point: Point, region: Rect) -> Point | None:
     return direction if direction != (0, 0) else None
 
 
+def _coastal_terrain(frame: np.ndarray, region: Rect, offset: Point) -> bool:
+    # Verify both sides of the shoreline at more than one latitude. Water
+    # and earth have opposite red/blue ordering at these reference points.
+    for water, points in ((False, _COAST_LAND), (True, _COAST_WATER)):
+        for point in points:
+            x, y = _shift(point, offset)
+            if not _within((x, y), region, 13):
+                return False
+            blue, green, red = cv2.split(frame[y-12:y+13, x-12:x+13].astype(np.int16))
+            if water:
+                match = (blue >= red + 10) & (green >= red + 10) & (np.abs(blue - green) <= 18)
+                minimum = .75
+            else:
+                match = (red >= 65) & (red >= green + 8) & (green >= blue + 20)
+                minimum = .63
+            if match.mean() < minimum:
+                return False
+    return True
+
+
+def _coastal_pan(frame: np.ndarray, region: Rect, centers: np.ndarray) -> Point | None:
+    # Two generic rings do not determine a location on their own. Require the
+    # green check at the third, non-collinear volcano pin and the nearby shore.
+    points = [(int(x), int(y)) for x, y in centers]
+    checked = [point for point in points if _visible_check(frame, point, region)]
+    offsets = set()
+    for first in checked:
+        x, y = first[0] - _COAST_RINGS[0][0], first[1] - _COAST_RINGS[0][1]
+        expected_x, expected_y = _shift(_COAST_RINGS[1], (x, y))
+        second = [point for point in checked if abs(point[0] - expected_x) <= 3
+                  and abs(point[1] - expected_y) <= 3]
+        if len(second) != 1:
+            continue
+        sx, sy = second[0]
+        offset = (round(x + (sx - expected_x) / 2), round(y + (sy - expected_y) / 2))
+        if (_visible_check(frame, _shift(_COAST_VOLCANO_PIN, offset), region)
+                and _coastal_terrain(frame, region, offset)):
+            offsets.add(offset)
+    if len(offsets) != 1:
+        return None
+    return _pan_toward(_shift(_GRAY4_PIN, offsets.pop()), region)
+
+
 def _market_pan(frame: np.ndarray, region: Rect) -> Point | None:
     left, top, right, bottom = region
     hsv = cv2.cvtColor(frame[top:bottom, left:right], cv2.COLOR_BGR2HSV)
@@ -451,7 +500,7 @@ def _market_pan(frame: np.ndarray, region: Rect) -> Point | None:
         if 24 <= width <= 56 and 24 <= height <= 46 and area >= 300
     ], dtype=np.int32)
     if len(centers) < 3:
-        return None
+        return _coastal_pan(frame, region, centers) if len(centers) == 2 else None
 
     # An ordinary ring alone has no location. Require three spatially
     # separated rings to register at a single translation of the known map.
@@ -468,7 +517,7 @@ def _market_pan(frame: np.ndarray, region: Rect) -> Point | None:
         matches.add((int(x), int(y)))
 
     if not matches:
-        return None
+        return _coastal_pan(frame, region, centers)
     locations = np.array(list(matches))
     if np.ptp(locations, axis=0).max() > 3:
         return None
