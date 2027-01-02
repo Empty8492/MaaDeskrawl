@@ -50,7 +50,24 @@ class SessionFarm(Farm):
         self.last_confirmed = time.monotonic()
 
     def read_bag(self, frame):
-        return rv.stable_bag(frame, self.frame, self.reader, pause, self.battlefield)
+        observed, grid = rv.stable_bag(frame, self.frame, self.reader, pause, self.battlefield)
+        if grid is not None or self.mode != "gray4" or self.session.get("stage") != "farm":
+            return observed, grid
+        # A tooltip can stay over several rows when another window gains
+        # focus. Do not recycle any samples or repeat a pending input.
+        if any(self.session.get(k) for k in ("pickup_intent", "pending_item",
+                "pending_deposit", "field_burst", "chest_check", "navigation_intent")):
+            return observed, None
+        def clear_view(im):
+            return (self.battlefield(im) and vis.role(im) and vis.repeat(im)
+                    and not vis.overlay(im))
+        if not clear_view(observed) or not clear_view(self.frame()):
+            return observed, None
+        from . import merchant
+        fresh = merchant.park(self)
+        if not clear_view(fresh):
+            return fresh, None
+        return rv.stable_bag(fresh, self.frame, self.reader, pause, self.battlefield)
 
     def before_pickup(self, frame, grid, count):
         stage = self.session
