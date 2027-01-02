@@ -32,7 +32,7 @@ DEFAULTS = dict(deskrawl_minutes=10, deskrawl_auto_chests=False, tbh_minutes=10,
                 idle_seconds=50, focus="global", restore=True, notify=True,
                 deskrawl_mode="rift50", tbh_mode="plague20", throne_mode="observe",
                 throne_minutes=10, throne_free=10, throne_audit=False, throne_eggs=False,
-                throne_collect=False, throne_skills=False, throne_skill_once=0,
+                throne_collect=False, throne_forge=False, throne_skills=False, throne_skill_once=0,
                 throne_skill_daily=0, throne_gold_floor=0, throne_skill_allow=[])
 RANGES = {"deskrawl_minutes":(1,1440),"tbh_minutes":(1,1440),"tbh_free":(1,105),"idle_seconds":(0,3600),
           "throne_minutes":(1,1440), "throne_free":(0,200)}

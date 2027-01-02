@@ -313,7 +313,7 @@ class ThroneStream(Stream):
             return False
         if not self.options or any(settings[k] != value for k,value in self.options.items()):
             return False
-        if any(settings[k] for k in ("throne_audit", "throne_eggs", "throne_collect")):
+        if any(settings[k] for k in ("throne_audit", "throne_eggs", "throne_collect", "throne_forge")):
             return True
         return (self.mode=="push" and settings["throne_skills"] and settings["throne_skill_once"]>0
                 and settings["throne_skill_daily"]>0 and bool(settings["throne_skill_allow"]))

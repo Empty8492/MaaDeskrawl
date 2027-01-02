@@ -90,7 +90,7 @@ class ThroneWorker:
 
     def _load_jobs(self):
         self._due = {}
-        for name in ("核账", "战报", "育蛋", "开荒"):
+        for name in ("核账", "战报", "育蛋", "开荒", "整理"):
             last = self._detail.get("checked_"+name, {})
             same = last.get("session") == self.session
             self._due[name] = float(last["next"]) if same else time.time()
@@ -345,7 +345,8 @@ class ThroneWorker:
         if (old.get("session")==self.session and old.get("day")==day
                 and old.get("pid")==self.dev.pid and total>old.get("count",total)):
             gain = total-old["count"]
-            aligned = (type(used) is int and type(old.get("used")) is int and used-old["used"]==gain
+            released = self.ledger.forged_space(old.get("at"),self.state.get("last_audit_at"))
+            aligned = (type(used) is int and type(old.get("used")) is int and used-old["used"]+released==gain
                        and _instant(self.state.get("last_audit_at"))>=self.started
                        and _instant(self.state.get("last_audit_at"))>_instant(old.get("at")))
             item = dict(name="装备", kind="进包", count=gain, verified=aligned, unit="件",
@@ -380,7 +381,8 @@ class ThroneWorker:
             self._notify("提醒",advice)
         used, cap = self.state.get("bag_used"), self.state.get("capacity")
         if type(used) is int and cap and cap-used <= cfg["throne_free"]:
-            advice = f"上次确认装备包还剩 {cap-used} 格，请核对仓库余量"
+            advice = f"上次确认装备包还剩 {cap-used} 格，" + (
+                "等待核验低品质装备" if cfg.get("throne_forge") and self.mode!="observe" else "请核对仓库余量")
             self._notify("容量提醒",advice)
         if self.mode=="push" and not self._stall and self._detail.get("skills"):
             hero = self._detail.get("hero")
@@ -394,6 +396,9 @@ class ThroneWorker:
                 self.state["detail"] = "已有王座面板，保留当前界面"
             return
         tasks = []
+        if cfg.get("throne_forge") and (not cfg["throne_audit"] or
+                (type(used) is int and cap and 0 <= cap-used <= cfg["throne_free"])):
+            tasks.append("整理")
         if cfg["throne_audit"]:
             tasks += ["核账","战报"]
             if self.mode == "push":

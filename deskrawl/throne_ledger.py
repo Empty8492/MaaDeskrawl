@@ -895,6 +895,23 @@ class Ledger:
         current["equipment_session"] = self.session
         stamps["equipment_counts"] = when
 
+    def forged_space(self, since, until):
+        """Net bag space released by confirmed forge receipts between two inventory reads."""
+        if not since or not until:
+            return 0
+        consumed = produced = 0
+        for kind, data in self._db.execute(
+                """SELECT kind,data FROM loot WHERE session=? AND when_seen>? AND when_seen<=?
+                   AND kind IN ('合成消耗','合成产物')""", (self.session,since,until)):
+            item = json.loads(data)
+            if not item.get("verified") or not _int(item.get("count")):
+                return 0
+            if kind=="合成消耗":
+                consumed += item["count"]
+            else:
+                produced += item["count"]
+        return consumed-produced if consumed == 9*produced else 0
+
     def pending_action(self):
         return _pending(self._db)
 

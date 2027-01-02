@@ -1,0 +1,211 @@
+"""Exercise the read-only forge gates with synthetic registered clients."""
+import json
+import unittest
+from unittest.mock import Mock
+
+import cv2
+import numpy as np
+
+from deskrawl.throne_forge import read_forge, smith_icon
+
+
+_ORIGINS = tuple((x, y) for y in (97, 167, 237) for x in (254, 324, 394))
+_COLORS = {
+    "普通": ((133, 146, 154), (56, 64, 73)),
+    "优秀": ((76, 168, 77), (45, 86, 54)),
+    "稀有": ((240, 156, 74), (118, 85, 54)),
+    "史诗": ((172, 84, 124), (115, 62, 95)),
+}
+_ODDS = {"普通": ("优秀", "95%", "稀有", "5%"), "优秀": ("稀有", "96%", "史诗", "4%")}
+
+
+def _close(frame, x, y, color=(221, 240, 248)):
+    cv2.line(frame, (x - 6, y - 6), (x + 6, y + 6), color, 2)
+    cv2.line(frame, (x + 6, y - 6), (x - 6, y + 6), color, 2)
+
+
+def _tile(cell, quality):
+    size = len(cell)
+    rail, background = _COLORS[quality]
+    cell[2:-2, 2:-2] = background
+    cv2.rectangle(cell, (2, 2), (size - 3, size - 3), rail, 1)
+
+
+def _material(frame, index, quality=None):
+    x, y = _ORIGINS[index]
+    cell = frame[y:y + 65, x:x + 65]
+    cell[:] = (29, 26, 28)
+    if quality is None:
+        cell[2:-2, 2:-2] = (40, 58, 82)
+        cell[27:38, 31:34] = (76, 94, 115)
+        cell[31:34, 26:39] = (76, 94, 115)
+    else:
+        _tile(cell, quality)
+        cv2.ellipse(cell, (29, 27 + index % 5), (15, 15), 0, 0, 360, (101, 112, 151), -1)
+        cv2.putText(cell, "10", (45, 63), cv2.FONT_HERSHEY_SIMPLEX, .36, (221, 240, 248), 1)
+
+
+def _forge(quality=None, result=None):
+    frame = np.full((616, 553, 3), (37, 42, 51), dtype=np.uint8)
+    _close(frame, 531, 21)
+    frame[84:109, 105:151] = (46, 56, 165)
+    frame[443:462, 198:216] = (146, 196, 221)
+    frame[525:570, 410:429] = (46, 56, 165)
+    frame[523:572, 198:382] = (29, 33, 42)
+    cv2.fillConvexPoly(frame, np.array([(346, 307), (366, 307), (356, 317)]), (146, 174, 191))
+    for i in range(len(_ORIGINS)):
+        _material(frame, i, quality)
+
+    output = frame[321:404, 315:398]
+    if quality:
+        first, _, second, _ = _ODDS[quality]
+        _tile(output, first)
+        cv2.polylines(output, [np.array([(35, 30), (39, 27), (46, 29), (47, 34),
+                                        (41, 39), (39, 45)])], False, (220, 231, 248), 4)
+        cv2.circle(output, (40, 54), 4, (220, 231, 248), -1)
+        frame[530:539, 206:215] = _COLORS[first][1]
+        frame[555:564, 206:215] = _COLORS[second][1]
+    else:
+        frame[547:549, 282:296] = (146, 174, 191)
+        if result:
+            _tile(output, result)
+            cv2.circle(output, (39, 39), 21, (177, 188, 196), -1)
+            cv2.putText(output, "10", (62, 81), cv2.FONT_HERSHEY_SIMPLEX, .36, (221, 240, 248), 1)
+        else:
+            output[2:-2, 2:-2] = (40, 58, 82)
+    return frame
+
+
+def _reader(*reads, title="铁匠铺", tab="装备升阶", mode="9合1"):
+    reader = Mock()
+    reader._ocr.side_effect = [tuple((text, .99) if isinstance(text, str) else text for text in row)
+                               for row in ((title, tab, mode), *reads)]
+    return reader
+
+
+def _preview_reader(quality, *, labels=None, levels=("10",) * 9):
+    if labels is None:
+        labels = ("合成", "装等10", *_ODDS[quality])
+    return _reader(labels, levels)
+
+
+class ForgeTests(unittest.TestCase):
+    def test_anchored_empty_forge_and_hovered_fill(self):
+        frame = _forge()
+        frame[443:462, 198:216] = (158, 202, 224)
+        panel = read_forge(frame, _reader(("一键放入", "概率详情")))
+        self.assertEqual((panel.kind, panel.page, panel.scale), ("forge", "empty", 1))
+        self.assertEqual(panel.point("fill"), (250, 452))
+        self.assertEqual(set(panel.buttons), {"close", "fill"})
+        self.assertEqual(panel.data, {})
+
+    def test_modes_and_missing_fill_stay_read_only(self):
+        frame = _forge()
+        for reader in (_reader(mode="3合1"), _reader(tab="材料转化"), _reader(("一键存入", "概率详情"))):
+            with self.subTest(reader=reader):
+                panel = read_forge(frame, reader)
+                self.assertEqual(panel.page, "other")
+                self.assertEqual(set(panel.buttons), {"close"})
+        self.assertIsNone(read_forge(frame, _reader(title="装备")))
+        self.assertIsNone(read_forge(frame[:500], _reader()))
+
+    def test_empty_forge_can_report_a_visible_result(self):
+        for quality in ("优秀", "稀有", "史诗"):
+            with self.subTest(quality=quality):
+                panel = read_forge(_forge(result=quality), _reader(("一键放入", "概率详情"), ("10",)))
+                self.assertEqual(panel.page, "empty")
+                self.assertEqual(panel.data, {"result_quality": quality, "result_level": 10})
+                self.assertEqual(set(panel.buttons), {"close", "fill"})
+
+    def test_two_validated_quality_paths_require_nine_items_and_keep_ordered_signature(self):
+        for quality in ("普通", "优秀"):
+            with self.subTest(quality=quality):
+                frame = _forge(quality)
+                panel = read_forge(frame, _preview_reader(quality))
+                self.assertEqual(panel.page, "ready")
+                self.assertEqual(set(panel.buttons), {"close", "combine"})
+                self.assertEqual(panel.point("combine"), (460, 548))
+                self.assertEqual((panel.data["quality"], panel.data["item_level"]), (quality, 10))
+                signature = panel.data["signature"]
+                self.assertEqual(signature, json.loads(json.dumps(signature)))
+                self.assertEqual(len(signature), 9)
+                frame[145:393, 28:168] = (41, 57, 91)
+                frame[525:570, 410:429] = (67, 76, 174)
+                hovered = read_forge(frame, _preview_reader(quality))
+                self.assertEqual(hovered.data["signature"], signature)
+                x, y = _ORIGINS[2]
+                cv2.circle(frame, (x + 33, y + 33), 12, (210, 210, 210), -1)
+                changed = read_forge(frame, _preview_reader(quality)).data["signature"]
+                self.assertEqual([i for i, item in enumerate(changed) if item != signature[i]], [2])
+
+    def test_mixed_higher_partial_or_obscured_cells_never_enable_combine(self):
+        for replacement in (None, "优秀", "稀有", "史诗", "occluded"):
+            with self.subTest(replacement=replacement):
+                frame = _forge("普通")
+                if replacement == "occluded":
+                    frame[180:270, 340:440] = 18
+                else:
+                    _material(frame, 4, replacement)
+                panel = read_forge(frame, _reader())
+                self.assertEqual(panel.page, "other")
+                self.assertEqual(set(panel.buttons), {"close"})
+
+    def test_colored_and_dark_corner_marks_disable_combine(self):
+        for (x, y), color in (((7, 48), (30, 48, 191)), ((5, 49), (45, 178, 55)),
+                              ((52, 7), (33, 117, 186)), ((52, 6), (24, 25, 25))):
+            with self.subTest(color=color):
+                frame = _forge("优秀")
+                ox, oy = _ORIGINS[5]
+                frame[oy + y:oy + y + 9, ox + x:ox + x + 10] = color
+                panel = read_forge(frame, _reader())
+                self.assertEqual(set(panel.buttons), {"close"})
+
+    def test_bad_ocr_or_preview_cannot_authorize_combine(self):
+        frame = _forge("普通")
+        cases = (dict(labels=("合成", "装等10", "优秀", "96%", "稀有", "4%")),
+                 dict(labels=("合成", "装等20", *_ODDS["普通"])),
+                 dict(levels=("10",) * 8 + ("110",)),
+                 dict(levels=("10",) * 8 + (("10", .85),)))
+        for kwargs in cases:
+            with self.subTest(kwargs=kwargs):
+                panel = read_forge(frame, _preview_reader("普通", **kwargs))
+                self.assertEqual(panel.page, "other")
+                self.assertEqual(set(panel.buttons), {"close"})
+
+        output = frame[321:404, 315:398]
+        _tile(output, "稀有")
+        self.assertEqual(set(read_forge(frame, _reader()).buttons), {"close"})
+
+    def test_scale_is_applied_to_verified_targets(self):
+        frame = cv2.resize(_forge(), (664, 739), interpolation=cv2.INTER_CUBIC)
+        panel = read_forge(frame, _reader(("一键放入", "概率详情")))
+        self.assertEqual(panel.point("fill"), (300, 543))
+
+        preview = _forge("普通")
+        reference = read_forge(preview, _preview_reader("普通"))
+        scaled = cv2.resize(preview, (664, 739), interpolation=cv2.INTER_CUBIC)
+        panel = read_forge(scaled, _preview_reader("普通"))
+        self.assertEqual(panel.point("combine"), (552, 658))
+        self.assertEqual(panel.data["signature"], reference.data["signature"])
+
+
+class InventorySmithIconTests(unittest.TestCase):
+    def test_requires_the_anvil_shape_inside_the_inventory_controls(self):
+        frame = np.full((751, 509, 3), (29, 26, 28), dtype=np.uint8)
+        _close(frame, 487, 21)
+        frame[685:724, 22:103] = (163, 207, 226)
+        frame[685:724, 119:139] = (163, 207, 226)
+        self.assertIsNone(smith_icon(frame))
+
+        steel = (144, 128, 113)
+        frame[690:704, 59:72] = steel
+        frame[704:712, 47:79] = steel
+        frame[713:722, 53:71] = steel
+        frame[689:698, 70:77] = (51, 132, 224)
+        self.assertEqual(smith_icon(frame), (62, 705))
+        frame[688:699, 68:80] = (163, 207, 226)
+        self.assertIsNone(smith_icon(frame))
+
+
+if __name__ == "__main__":
+    unittest.main()

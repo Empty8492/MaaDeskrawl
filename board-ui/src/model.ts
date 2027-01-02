@@ -220,6 +220,7 @@ export type AutomationSettings = {
   throne_audit: boolean
   throne_eggs: boolean
   throne_collect: boolean
+  throne_forge: boolean
   throne_skills: boolean
   throne_skill_once: number
   throne_skill_daily: number
@@ -245,12 +246,15 @@ export const automationDefaults: AutomationSettings = {
   throne_audit: false,
   throne_eggs: false,
   throne_collect: false,
+  throne_forge: false,
   throne_skills: false,
   throne_skill_once: 0,
   throne_skill_daily: 0,
   throne_gold_floor: 0,
   throne_skill_allow: [],
 }
+export const throneForgeDetail =
+  '每次合成 9 件同品质的普通或优秀闲置装备，装等均为 10，且均须未锁定、不可交易。'
 export const deskrawlAutoChestDetail =
   '灰 4 和裂隙 50 只开本趟新增的普通、银色、黄金（金色）免费宝箱。只标最少件数时跳过。关闭后仍拾取并原样存仓。神话宝箱始终原样入库。'
 const tbhCorrodeThenStore = '按游戏筛选批量腐蚀全背包中符合条件的物品，再按原流程入库。'

@@ -97,6 +97,7 @@ export default function ThroneHub({
   const latest = state?.last_result_at || book?.last_result_at || undefined
   const read = <Key extends Parameters<typeof throneReading>[1]>(key: Key) => throneReading(state, key)
   const currentMode = state?.mode ?? settings.throne_mode
+  const forgeActive = settings.throne_forge && currentMode !== 'observe'
   const due = throneDue(state)
   const eggsAt = read('eggs_at') ?? book?.observations?.eggs?.when
   const heroes = read('heroes')
@@ -212,8 +213,8 @@ export default function ThroneHub({
       </section>
       {bag && bag.free <= settings.throne_free && (
         <p className="warning" role="status">
-          {noFreshReading || bag.when ? '最近读到装备背包' : '装备背包'}剩余 {bag.free}{' '}
-          格。请在游戏内核对并整理。
+          {noFreshReading || bag.when ? '最近读到装备背包' : '装备背包'}剩余 {bag.free} 格。
+          {forgeActive && state?.enabled && !state.paused && !state.hold && '空闲时核验低品质装备合成。'}
         </p>
       )}
       <div className="throne-panels">
@@ -251,6 +252,10 @@ export default function ThroneHub({
             <div>
               <dt>上次核账</dt>
               <dd>{read('last_audit_at') ? moment(read('last_audit_at')) : '待识别'}</dd>
+            </div>
+            <div>
+              <dt>低品质装备自动合成</dt>
+              <dd>{settings.throne_forge && !forgeActive ? '待切换托管模式' : switchReading(forgeActive)}</dd>
             </div>
             <div>
               <dt>{due ? state?.next_kind : '待办'}</dt>
@@ -297,7 +302,6 @@ export default function ThroneHub({
               <dd>{fmt(read('collected_total'))}</dd>
             </div>
           </dl>
-          <p className="throne-note">仓储只做容量提醒。物品请在游戏内整理。</p>
         </section>
         <section className="panel throne-section">
           <h2>

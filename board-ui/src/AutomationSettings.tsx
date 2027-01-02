@@ -6,6 +6,7 @@ import {
   bridge,
   deskrawlAutoChestDetail,
   tbhAutoCorrodeDetail,
+  throneForgeDetail,
   throneModes,
   throneSkills,
   type AutomationSettings,
@@ -31,6 +32,7 @@ type ToggleKey =
   | 'throne_audit'
   | 'throne_eggs'
   | 'throne_collect'
+  | 'throne_forge'
   | 'throne_skills'
 
 export default function AutomationSettingsPage({
@@ -201,12 +203,20 @@ export default function AutomationSettingsPage({
                     ))}
                   </select>
                 </label>
-                {number('throne_free', '满包提醒阈值', '格', 0, 200, '装备背包剩余格数达到此值或更少时提醒。')}
+                {number(
+                  'throne_free',
+                  '背包余量阈值',
+                  '格',
+                  0,
+                  200,
+                  '装备背包剩余格数达到此值或更少时提醒，启用后的合成也按此值触发。',
+                )}
+                {toggle(
+                  'throne_forge',
+                  '低品质装备自动合成',
+                  '适用于「托管日常」和「辅助开荒」。' + throneForgeDetail,
+                )}
                 {number('throne_minutes', '核账间隔', '分钟', 1, 1440)}
-                <div className="automation-option">
-                  <span>仓储处理</span>
-                  <small>容量提醒后由你在游戏内整理。</small>
-                </div>
               </div>
               <div>
                 {toggle('throne_audit', '定期核账', '空闲时打开统计或背包，核对战报和物品。')}

@@ -105,12 +105,12 @@ function RunTable({ rows }: { rows: ThroneRun[] }) {
   )
 }
 
-function LootTable({ rows }: { rows: ThroneLoot[] }) {
+function LootTable({ rows, label = '收获账本' }: { rows: ThroneLoot[]; label?: string }) {
   return (
     <Table
       columns={['时间', '物品', '品质', '装等', '数量', '事件', '来源']}
       rows={rows}
-      label="收获账本"
+      label={label}
       empty="等待可核实的收获记录"
       cells={(row) => [
         <time dateTime={row.when} title={'采集于 ' + moment(row.when)}>
@@ -180,6 +180,12 @@ export function ThroneRecords({ book }: { book?: ThroneBook }) {
     : (book?.baseline_wins ?? 0) + (book?.baseline_losses ?? 0)
   const inventory = book?.inventory
   const materials = Object.entries(book?.inventory?.materials || {})
+  const loot: ThroneLoot[] = []
+  const forgeLoot: ThroneLoot[] = []
+  for (const row of book?.loot ?? []) {
+    if (row.kind === '合成消耗' || row.kind === '合成产物') forgeLoot.push(row)
+    else loot.push(row)
+  }
   return (
     <>
       {book?.error && (
@@ -226,7 +232,7 @@ export function ThroneRecords({ book }: { book?: ThroneBook }) {
           <Boxes size={18} />
           收获账本
         </h2>
-        <LootTable rows={book?.loot || []} />
+        <LootTable rows={loot} />
         {!!materials.length && (
           <details className="throne-materials">
             <summary>
@@ -255,6 +261,12 @@ export function ThroneRecords({ book }: { book?: ThroneBook }) {
           </p>
         )}
         <ActionTable rows={book?.actions || []} />
+        {!!forgeLoot.length && (
+          <>
+            <h3 className="throne-note">装备合成明细</h3>
+            <LootTable rows={forgeLoot} label="装备合成明细" />
+          </>
+        )}
       </section>
     </>
   )

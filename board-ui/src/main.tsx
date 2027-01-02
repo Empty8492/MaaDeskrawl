@@ -34,6 +34,7 @@ import {
   modeNames,
   tbhAutoCorrodeDetail,
   tbhStorageDetail,
+  throneForgeDetail,
   throneModes,
   type AutomationCommand,
   type AutomationData,
@@ -140,6 +141,8 @@ function commandCopy(action: Command, saved: Partial<AutomationSettings>): [stri
       if (settings.throne_audit) detail.push(`每 ${settings.throne_minutes} 分钟核账一次。`)
       if (settings.throne_eggs) detail.push('处理已成熟的蛋并补窝。')
       if (settings.throne_collect) detail.push('核验原生收取后补收。')
+      if (settings.throne_forge)
+        detail.push(`装备背包剩 ${settings.throne_free} 格或更少时核验合成。` + throneForgeDetail)
       if (settings.throne_mode === 'push' && settings.throne_skills) {
         if (
           settings.throne_skill_once > 0 &&

@@ -41,10 +41,11 @@ class Jobs:
         self.started = time.monotonic()
         self.last = None
         self.receipt = None
+        self.last_frame = None
 
     def perform(self, job):
         fn = {"核账": self.audit, "战报": self.report, "育蛋": self.eggs, "补窝": self.eggs,
-              "补收": self.collect, "开荒": self.heroes}[job]
+              "补收": self.collect, "开荒": self.heroes, "整理": self.forge}[job]
         if not self.dev.control or self.w.mode == "observe" or self.dev.refresh():
             return
         self.dev._permission()
@@ -64,18 +65,27 @@ class Jobs:
                     raise
 
     def _sample(self, h, frame, expected=None, *, closing=False):
+        if expected=="forge":
+            from .throne_forge import read_forge
+            return read_forge(frame,self.w.panels.reader)
         if closing and expected=="report" and self.created and self.created[-1]==(h,"report"):
             from .throne_report import read_report
             return read_report(frame,self.w.panels.reader,close_only=True)
         panel = self.w._identify(frame)
         if panel is None or (expected and panel.kind != expected):
             return None
+        if (expected=="items" and panel.page=="equipment"
+                and self.w.cfg.get("throne_forge") and not closing):
+            from .throne_forge import smith_icon
+            point=smith_icon(frame)
+            if point:
+                panel.buttons["smith"]=tuple(round(n/panel.scale) for n in point)
         return panel
 
     def _evidence(self, label, frame):
         # Client-only images. Retain a bounded ring of local calibration evidence.
         folder = self.w.folder/"throne"/"evidence"
-        if label not in ("items","bank","butler","heroes","pets","report","map"):
+        if label not in ("items","bank","butler","heroes","pets","report","map","forge"):
             return
         save(folder/(label+"-latest.png"),frame)
 
@@ -111,6 +121,7 @@ class Jobs:
                             raise Blocked("读取期间王座面板发生变化")
                         self._evidence(kind, frame)
                         self.last = panel
+                        self.last_frame = frame
                         return panel
                     # OCR can finish a valid first sample just after the
                     # deadline on a busy machine. Allow one confirmation
@@ -183,6 +194,8 @@ class Jobs:
         h, kind = self.created[-1]
         def verify(frame):
             f = self._sample(h,frame,kind,closing=button=="close")
+            if button in ("smith","fill","combine") and set(self.dev.refresh())!={k for k,_ in self.created}:
+                return False
             return (f is not None and f.page==p.page and button in f.buttons
                     and f.point(button)==p.point(button)
                     and all(_observed(f.data,k)==_observed(p.data,k) for k in fields))
@@ -203,6 +216,10 @@ class Jobs:
         row = self.w.ledger.finish_action(self.receipt,after,detail=message,loot=loot)
         self.receipt = None
         self.w.emit(row["operation"],message,operation_id=row["id"])
+
+    def forge(self):
+        from .throne_sort import sort_equipment
+        sort_equipment(self)
 
     def _close(self):
         h, kind = self.created[-1]

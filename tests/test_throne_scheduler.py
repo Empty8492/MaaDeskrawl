@@ -24,7 +24,7 @@ class TripleControls(TestCase):
         self.assertFalse(self.c["throne"]["enabled"])
         self.assertEqual(self.c["settings"]["throne_mode"], "observe")
         self.assertFalse(any(self.c["settings"][k] for k in (
-            "throne_audit","throne_eggs","throne_collect","throne_skills","throne_skill_allow",
+            "throne_audit","throne_eggs","throne_collect","throne_forge","throne_skills","throne_skill_allow",
             "throne_skill_daily","throne_skill_once","throne_gold_floor")))
         automation.change(self.c, "start-both")
         self.assertFalse(self.c["throne"]["enabled"])
@@ -49,8 +49,9 @@ class TripleControls(TestCase):
         old = {**self.c, "settings":{"tbh_minutes":23, "deskrawl_auto_chests":True}}
         del old["throne"]
         automation.atomic(self.folder/"config.json", old)
+        self.assertIs(automation.config(self.folder)["settings"]["throne_forge"], False)
         options = {"throne_minutes":15, "throne_free":20, "throne_mode":"push",
-                   "throne_skills":True, "throne_gold_floor":500, "throne_skill_daily":1000,
+                   "throne_forge":True, "throne_skills":True, "throne_gold_floor":500, "throne_skill_daily":1000,
                    "throne_skill_once":80, "throne_skill_allow":[automation.THRONE_SKILLS[0]]}
         self.assertTrue(automation.save_settings(self.folder, options)["ok"])
         c = automation.config(self.folder)
@@ -59,13 +60,27 @@ class TripleControls(TestCase):
         self.assertTrue(c["settings"]["deskrawl_auto_chests"])
         self.assertEqual({k:c["settings"][k] for k in options}, options)
         invalid = ({"throne_minutes":0}, {"throne_free":201}, {"throne_mode":"blind"},
-                   {"throne_eggs":1}, {"throne_gold_floor":-1}, {"throne_skill_once":True},
+                   {"throne_eggs":1}, {"throne_forge":1}, {"throne_gold_floor":-1}, {"throne_skill_once":True},
                    {"throne_skill_daily":"20"}, {"throne_skill_allow":"狂战士/战吼"},
                    {"throne_skill_allow":[{}]}, {"throne_skill_allow":["狂战士/突破"]})
         for bad in invalid:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 automation.save_settings(self.folder, bad)
         self.assertEqual(automation.config(self.folder), c)
+
+    def test_forge_alone_can_dispatch_in_daily_and_push(self):
+        with patch.object(scheduler, "ROOT", self.folder):
+            stream = scheduler.ThroneStream(Mock())
+        for mode in ("observe", "daily", "push"):
+            with self.subTest(mode=mode):
+                settings = automation.normalized({"throne_mode": mode, "throne_forge": True})
+                stream.mode = mode
+                stream.options = {key: value for key, value in settings.items() if key.startswith("throne_")}
+                self.assertEqual(stream.matches(settings), mode != "observe")
+                settings["throne_forge"] = False
+                self.assertFalse(stream.matches(settings))
+                stream.options["throne_forge"] = False
+                self.assertFalse(stream.matches(settings))
 
     def test_a_cold_start_both_does_not_start_stale_throne(self):
         automation.change(self.c, "start-throne")
