@@ -135,6 +135,90 @@ def settle(w,f,pending):
     return False
 
 
+def synthesis_slots_empty(frame, title, *, menu_open=False):
+    """Match each visible slot's artwork, separately from the translucent seams."""
+    import cv2
+
+    ref = V.template('cube-empty')
+    x, y = V.offset(title, (-72, 138))
+    grid = frame[y:y + 149, x:x + 145, :3]
+    if ref is None or ref.shape != (149, 145, 3) or grid.shape != ref.shape:
+        return False
+
+    # The dropdown covers the first two columns. The right column stays visible.
+    for row in range(3):
+        for col in range(2 if menu_open else 0, 3):
+            left, top = col * 48 + 8, row * 48 + 8
+            cell = (slice(top, top + 32), slice(left, left + 32))
+            if cv2.norm(grid[cell], ref[cell], cv2.NORM_INF) > 4:
+                return False
+    return True
+
+
+def switch_recipe(w, frame, title):
+    x, y = title
+    header = (x - 100, y + 36, x - 31, y + 74)
+    menu = (x - 150, y + 36, x + 15, y + 202)
+
+    def label_at(words, text, dx, dy):
+        return sum(label.text == text and label.score >= .94
+                   and abs(label.x - x - dx) <= 7 and abs(label.y - y - dy) <= 4
+                   for label in words) == 1
+
+    def same_cube(im):
+        return (not (w.s.get('pending') or w.s.get('fill_sent') or w.s.get('result_next_stage'))
+                and V.locate(im, 'cube-title') == title and result_box(im) is None
+                and V.locate(im, 'bank') is None
+                and not V.near(im, 'cube-corrosion-mode', V.offset(title, (-91, 55))))
+
+    def legacy_grid_visible(im):
+        return (same_cube(im) and V.near(im, 'cube-empty', V.offset(title, (0, 212)))
+                and synthesis_slots_empty(im, title))
+
+    if legacy_grid_visible(frame):
+        controls = (x - 178, y + 33, x + 35, y + 216)
+        for name in ('cube-corrosion-option', 'cube-recipe-menu'):
+            point = V.locate(frame, name, controls)
+            if point is not None:
+                def verified(im):
+                    return legacy_grid_visible(im) and V.near(im, name, point)
+
+                _corrosion_click(w, w.dev.click, point, verified)
+                return False
+
+    def same_synthesis(im):
+        return same_cube(im) and label_at(w.text.words(im, header), '合成', -68, 55)
+
+    if not same_synthesis(frame):
+        raise Blocked('未核实当前魔方配方为合成，未切换配方')
+    if not synthesis_slots_empty(frame, title):
+        return w.hold_at('切换魔方配方前未确认九格为空', frame)
+
+    # Verify all nine before opening the dropdown, and keep this proof in the same input turn.
+    def can_open(im):
+        return same_synthesis(im) and synthesis_slots_empty(im, title)
+
+    if not _corrosion_click(w, w.dev.click, V.offset(title, (5, 55)), can_open):
+        return False
+
+    def can_select(im):
+        if (not same_cube(im) or not synthesis_slots_empty(im, title, menu_open=True)
+                or synthesis_slots_empty(im, title)):
+            return False
+        words = w.text.words(im, menu)
+        return (label_at(words, '合成', -68, 55)
+                and all(label_at(words, text, -51, dy) for text, dy in
+                        (('合成', 88), ('炼金术', 121), ('腐蚀', 153), ('制作', 185))))
+
+    deadline = time.monotonic() + 1.2
+    while not can_select(w.dev.frame()):
+        if time.monotonic() >= deadline:
+            raise Blocked('未核实合成下拉菜单中的腐蚀项，未切换配方')
+        time.sleep(.12)
+    _corrosion_click(w, w.dev.click, V.offset(title, (-51, 153)), can_select)
+    return False
+
+
 def run(w,f):
     w.phase('背包整理','核实原生腐蚀配方及仓库排除设置')
     if result_box(f):
@@ -142,7 +226,8 @@ def run(w,f):
     if V.locate(f,'cube-corrosion-mode') and panel(f):
         return current_cube(w,f)
     if native_batch(w,f):return False
-    if not panel(f):
+    title = V.locate(f, 'cube-title')
+    if title is None:
         if V.hero(f) is None:
             # The post-pickup log can fold the hero. Recheck the toolbar on the next turn.
             height, width = f.shape[:2]
@@ -163,14 +248,7 @@ def run(w,f):
         _corrosion_click(w,w.click_tpl,'cube',f,lambda im:V.hero(im) is not None)
         return False
     if not V.locate(f,'cube-corrosion-mode'):
-        if not V.locate(f,'cube-empty'):
-            return w.hold_at('切换魔方配方前未确认九格为空',f)
-        if V.locate(f,'cube-corrosion-option'):
-            _corrosion_click(w,w.click_tpl,'cube-corrosion-option',f,panel)
-        elif V.locate(f,'cube-recipe-menu'):
-            _corrosion_click(w,w.click_tpl,'cube-recipe-menu',f,panel)
-        else:raise Blocked('未识别魔方腐蚀配方')
-        return False
+        return switch_recipe(w, f, title)
     raise Blocked('未确认 TBH 原生腐蚀界面')
 
 
