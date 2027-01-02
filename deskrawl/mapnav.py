@@ -49,6 +49,14 @@ _VOLCANO_PINS = (
     _GRAY4_PIN, (1142, 247), (1294, 220), (1003, 606), (1075, 295),
     (1226, 343), (1059, 376), (1173, 422), (1025, 462),
 )
+# Ordinary stage rings in Kings Woods, Kings Woods South, and Crimson Valley,
+# at the same terrain scale as _GRAY4_PIN. They cover the route from Aldenreach
+# while the volcano terrain is out of view.
+_MARKET_STAGE_MARKS = (
+    (1851, 1027), (1851, 870), (1998, 983), (2273, 1064),
+    (1708, 1194), (1690, 1318), (1822, 1331), (2057, 1315), (2193, 1391),
+    (1179, 689), (1163, 861), (953, 998), (932, 843), (953, 713),
+)
 
 
 @lru_cache(maxsize=None)
@@ -394,6 +402,53 @@ def _within(point: Point, region: Rect, margin: int) -> bool:
     return left + margin <= x < right - margin and top + margin <= y < bottom - margin
 
 
+def _pan_toward(point: Point, region: Rect) -> Point | None:
+    x, y = point
+    left, top, right, bottom = region
+    direction = (
+        int(x < left + 14) - int(x >= right - 14),
+        int(y < top + 14) - int(y >= bottom - 14),
+    )
+    return direction if direction != (0, 0) else None
+
+
+def _market_pan(frame: np.ndarray, region: Rect) -> Point | None:
+    left, top, right, bottom = region
+    hsv = cv2.cvtColor(frame[top:bottom, left:right], cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (0, 0, 98), (179, 38, 200))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    components = cv2.connectedComponentsWithStats(mask)[2][1:]
+    centers = np.array([
+        (left + x + width // 2, top + y + height // 2)
+        for x, y, width, height, area in components
+        if 24 <= width <= 56 and 24 <= height <= 46 and area >= 300
+    ], dtype=np.int32)
+    if len(centers) < 3:
+        return None
+
+    # An ordinary ring alone has no location. Require three spatially
+    # separated rings to register at a single translation of the known map.
+    offsets = centers[:, None, :] - np.asarray(_MARKET_STAGE_MARKS)
+    matches = set()
+    for offset in offsets.reshape(-1, 2):
+        agrees = np.all(np.abs(offsets - offset) <= 3, axis=2)
+        if np.count_nonzero(agrees) < 3:
+            continue
+        landmarks = centers[agrees.any(axis=1)]
+        if cv2.contourArea(cv2.convexHull(landmarks)) < 1500:
+            continue
+        x, y = np.rint(np.median(offsets[agrees], axis=0)).astype(int)
+        matches.add((int(x), int(y)))
+
+    if not matches:
+        return None
+    locations = np.array(list(matches))
+    if np.ptp(locations, axis=0).max() > 3:
+        return None
+    x, y = np.rint(np.median(locations, axis=0)).astype(int)
+    return _pan_toward(_shift(_GRAY4_PIN, (int(x), int(y))), region)
+
+
 def _visible_check(frame: np.ndarray, point: Point, region: Rect) -> bool:
     if not _within(point, region, 11):
         return False
@@ -443,10 +498,12 @@ def analyze(frame: np.ndarray) -> MapObservation:
 
     result["hover4"] = _hovering_gray4(frame, gray, map_region)
     terrain_offset = _terrain_offset(gray, map_region)
+    visible_map = _clip(frame, map_region)
     if terrain_offset is None:
+        if not (result["snowtown"] or result["gray4"] or result["hover4"]):
+            result["pan"] = _market_pan(frame, visible_map)
         return result
 
-    visible_map = _clip(frame, map_region)
     point = _shift(_GRAY4_PIN, terrain_offset)
     if _within(point, visible_map, 14):
         avatar = _near(gray, "hero_marker", 0.87, _shift(point, (-15, -5)), (6, 6))
@@ -459,12 +516,7 @@ def analyze(frame: np.ndarray) -> MapObservation:
                 px,py=point
                 result["hover4"]=_hovering_gray4(frame,gray,(px-59,py-155,px+61,py-93))
     else:
-        x, y = point
-        left, top, right, bottom = visible_map
-        result["pan"] = (
-            int(x < left + 14) - int(x >= right - 14),
-            int(y < top + 14) - int(y >= bottom - 14),
-        )
+        result["pan"] = _pan_toward(point, visible_map)
 
     if result["node"] is None and result["pan"] is None and not result["gray4"] and not result["hover4"]:
         points = [_shift(point, terrain_offset) for point in _VOLCANO_PINS]
