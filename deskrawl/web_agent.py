@@ -7,6 +7,7 @@ from contextlib import closing, contextmanager
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from getpass import getpass
 import hashlib
@@ -73,13 +74,16 @@ def _post(route: str, bearer: str, payload: dict) -> dict:
         raise BridgeError("同步快照超出大小限制")
     request = Request(
         SITE + route, data=data, method="POST",
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {bearer}"},
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {bearer}",
+                 "User-Agent": "MaaDeskrawl/1.0"},
     )
+    started = time.monotonic()
     try:
         with _opener().open(request, timeout=_HTTP_TIMEOUT) as reply:
             if reply.status != 200 or reply.headers.get_content_type() != "application/json":
                 raise BridgeError("网页返回的响应无效")
             raw = reply.read(_MAX_REPLY + 1)
+            stamp = reply.headers.get("Date")
     except HTTPError as error:
         error.close()
         raise BridgeError("网页拒绝或未能处理本机请求") from None
@@ -93,6 +97,18 @@ def _post(route: str, bearer: str, payload: dict) -> dict:
         raise BridgeError("网页返回的响应无效") from None
     if not isinstance(result, dict) or result.get("ok") is not True:
         raise BridgeError("网页未确认本机请求")
+    # The HTTPS server and a Windows desktop can differ by tens of seconds.
+    # Use this response's Date only for the command it carried. Charge the
+    # entire round trip and Date's full one-second precision against its TTL.
+    if route == _BRIDGE and result.get("command") is not None:
+        try:
+            remote = int(parsedate_to_datetime(stamp).timestamp() * 1000)
+        except (TypeError, ValueError, OverflowError, OSError):
+            raise BridgeError("无法核对网页指令时间") from None
+        elapsed = int((time.monotonic() - started) * 1000)
+        if abs(remote - _now_ms()) > 61000 or elapsed > _HTTP_TIMEOUT * 1000:
+            raise BridgeError("网页指令时间偏差过大")
+        result["_checkedAt"] = remote + elapsed + 1000
     return result
 
 
@@ -297,9 +313,12 @@ class _Agent:
         stop = self.directory / _STOP_FILE
         if not accept_commands or self.job is not None or stop.exists():
             return
-        command = _command(reply["command"], self.boot, self.device, _now_ms())
+        local_now = _now_ms()
+        checked_at = reply.get("_checkedAt", local_now)
+        command = _command(reply["command"], self.boot, self.device, checked_at)
         if command is None:
             return
+        command = _Command(command.id, command.action, local_now + (command.expires_at - checked_at))
         try:
             reserved = _reserve(self.directory, command.id)
         except sqlite3.Error:

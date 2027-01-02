@@ -156,6 +156,7 @@ class BridgeTests(TestCase):
         self.assertEqual(request.full_url, "https://maa-deskrawl-live.empty8492.chatgpt.site/api/bridge")
         self.assertEqual(request.get_method(), "POST")
         self.assertEqual(request.get_header("Content-type"), "application/json")
+        self.assertEqual(request.get_header("User-agent"), "MaaDeskrawl/1.0")
         self.assertTrue(request.get_header("Authorization") == f"Bearer {_BEARER}")
         self.assertEqual(json.loads(request.data), {"seq": 1})
         self.assertGreater(opener.open.call_args.kwargs["timeout"], 0)
@@ -166,6 +167,26 @@ class BridgeTests(TestCase):
         self.assertEqual(tls._context.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(tls._context.check_hostname)
         self.assertIsNone(redirect.redirect_request(request, None, 302, "", headers, "https://other.example/"))
+
+    def test_command_uses_server_clock_without_extending_original_lifetime(self):
+        from email.utils import formatdate
+        server = _NOW + 38000
+        headers = Message()
+        headers["Content-Type"] = "application/json"
+        headers["Date"] = formatdate(server / 1000, usegmt=True)
+        response = Mock(status=200, headers=headers)
+        opener = Mock()
+        opener.open.side_effect = lambda *a, **kw: nullcontext(response)
+        def reply(ttl):
+            cmd = self.command(issuedAt=server - 1500, expiresAt=server + ttl)
+            response.read.return_value = json.dumps(dict(ok=True, command=cmd)).encode()
+            self.agent.exchange()
+        with patch.object(web_agent, "_opener", return_value=opener):
+            reply(400)
+            self.assertFalse(self.controls.tasks)
+            reply(20000)
+            self.assertEqual(len(self.controls.tasks), 1)
+            self.assertLessEqual(self.controls.tasks[0][2][0].expires_at, _NOW + 19000)
 
     def test_home_pair_saves_only_after_confirmation_and_cannot_change_company(self):
         input_stream = Mock()
