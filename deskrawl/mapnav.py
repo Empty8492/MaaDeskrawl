@@ -143,6 +143,24 @@ def _map_offset(frame: np.ndarray) -> Point | None:
     return None
 
 
+def _inferno_label_strokes(patch: np.ndarray, ref: np.ndarray) -> bool:
+    # The label is translucent over the moving terrain. Compare each bright
+    # glyph separately, allowing one pixel of antialiasing around its strokes.
+    middle = ref.shape[1] // 2
+    kernel = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    for section in (slice(None, middle), slice(middle, None)):
+        expected = ref[:, section] >= 155
+        actual = patch[:, section] >= 155
+        overlap = np.count_nonzero(expected & actual)
+        if overlap < .55 * np.count_nonzero(expected | actual):
+            return False
+        for first, second in ((expected, actual), (actual, expected)):
+            edges = cv2.dilate(first.astype(np.uint8), kernel)
+            if np.count_nonzero(edges & second) < .96 * np.count_nonzero(second):
+                return False
+    return True
+
+
 def _is_inferno(frame: np.ndarray, offset: Point) -> bool:
     icon = _near(frame, "inferno_icon", 0.84, _shift((698, 43), offset))
     label = _near(frame, "inferno_label", 0.88, _shift((647, 94), offset))
@@ -168,11 +186,11 @@ def _is_inferno(frame: np.ndarray, offset: Point) -> bool:
             return False
         if not .75 * ref.std() <= patch.std() <= 1.25 * ref.std():
             return False
-        if cv2.matchTemplate(patch, ref, cv2.TM_CCOEFF_NORMED)[0, 0] < raw:
-            return False
-        a, b = (cv2.GaussianBlur(im, (0, 0), 1.2) for im in (patch, ref))
-        if cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0] < smooth:
-            return False
+        if cv2.matchTemplate(patch, ref, cv2.TM_CCOEFF_NORMED)[0, 0] >= raw:
+            a, b = (cv2.GaussianBlur(im, (0, 0), 1.2) for im in (patch, ref))
+            if cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0] >= smooth:
+                continue
+        return name == "inferno_label" and _inferno_label_strokes(patch, ref)
     return True
 
 

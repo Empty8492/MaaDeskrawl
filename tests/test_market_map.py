@@ -61,6 +61,31 @@ class MarketMapTest(unittest.TestCase):
             with self.subTest():
                 self.assertIsNone(mapnav.analyze(frame)["pan"])
 
+    def test_terrain_behind_inferno_label_still_requires_both_glyphs_and_skull(self):
+        rings = ((409, 289), (393, 462), (183, 598), (162, 443))
+        frame = _world_map(rings)
+        label = np.s_[114:130, 147:177]
+        reference = cv2.cvtColor(frame[label], cv2.COLOR_BGR2GRAY).astype(np.int16)
+        terrain = np.where(np.arange(30) < 13, np.minimum(reference + 62, 153),
+                           np.maximum(reference - 42, 8))
+        rendered = np.where(reference >= 155, reference, terrain).astype(np.uint8)
+        frame[label] = cv2.cvtColor(rendered, cv2.COLOR_GRAY2BGR)
+
+        info = mapnav.analyze(frame)
+        self.assertTrue(info["inferno"])
+        self.assertEqual(info["pan"], (0, 1))
+        self.assertIsNone(info["node"])
+        self.assertIsNone(info["go"])
+
+        for area in (np.s_[114:130, 147:162], np.s_[114:130, 162:177],
+                     np.s_[69:81, 210:231]):
+            with self.subTest(area=area):
+                missing = frame.copy()
+                missing[area] //= 2
+                info = mapnav.analyze(missing)
+                self.assertFalse(info["inferno"])
+                self.assertIsNone(info["pan"])
+
     def test_existing_terrain_can_locate_the_pin_despite_market_marks(self):
         frame = _world_map(((422, 147), (569, 103), (278, 315)))
         _paste(frame, "terrain_shore", (502, 239))
