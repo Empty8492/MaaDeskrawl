@@ -265,6 +265,29 @@ class ForgeTests(unittest.TestCase):
                         marked[y + yp:y + yp + 9, x + xp:x + xp + 9] = color
                         self.assertEqual(set(read_forge(marked, _reader()).buttons), {"close"})
 
+    def test_red_stone_must_extend_into_art_with_a_clear_outer_corner(self):
+        frame = _forge("优秀")
+        x, y = _ORIGINS[0]
+        cell = frame[y:y + 65, x:x + 65]
+        stone = np.zeros((65, 65), dtype=np.uint8)
+        outline = np.array([(22, 12), (43, 12), (46, 14), (48, 23), (46, 25), (25, 25), (22, 20)])
+        cv2.fillConvexPoly(stone, outline, 1)
+        bezel = cv2.dilate(stone, np.ones((5, 5), np.uint8)) != 0
+        cell[bezel] = (40, 165, 228)
+        cell[stone != 0] = (24, 26, 198)
+        cell[45:55, 13:44] = (174, 179, 183)
+        self.assertEqual(read_forge(frame, _preview_reader("优秀")).page, "ready")
+
+        broken = frame.copy()
+        broken[y + 10:y + 29, x + 43:x + 45] = _COLORS["优秀"][1]
+        self.assertEqual(set(read_forge(broken, _reader()).buttons), {"close"})
+
+        for color in ((35, 55, 192), (48, 174, 56), (17, 18, 22), (34, 116, 188)):
+            with self.subTest(mark=color):
+                marked = frame.copy()
+                marked[y + 7:y + 16, x + 51:x + 60] = color
+                self.assertEqual(set(read_forge(marked, _reader()).buttons), {"close"})
+
     def test_bad_ocr_or_preview_cannot_authorize_combine(self):
         frame = _forge("普通")
         cases = (dict(labels=("合成", "装等10", "优秀", "96%", "稀有", "4%")),

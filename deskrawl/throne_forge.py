@@ -101,14 +101,16 @@ def _clear_corners(cell, quality):
     lower_left_clear = _background(cell[50:59, 4:9], quality).mean() >= .25
     if not lower_left_clear and (quality != "优秀" or not _axe_grip(cell, quality)):
         return False
-    for bottom_left, corner in ((False, cell[5:19, 5:20]), (False, cell[5:19, 45:60]),
-                                (True, cell[43:60, 5:20])):
+    for location, corner in (("top_left", cell[5:19, 5:20]), ("top_right", cell[5:19, 45:60]),
+                             ("bottom_left", cell[43:60, 5:20])):
         b, g, r = np.moveaxis(corner.astype(np.int16), -1, 0)
         red = (r >= 145) & (r - g >= 70) & (r - b >= 66)
         green = (g >= 135) & (g - r >= 39) & (g - b >= 43)
         if np.count_nonzero(red | green) < 7:
             continue
-        if not bottom_left or not lower_left_clear:
+        if location == "top_right" and quality == "优秀" and not green.any() and _set_stone(cell, red, quality):
+            continue
+        if location != "bottom_left" or not lower_left_clear:
             return False
         if green.any():
             if red.any() or quality != "优秀" or not _bow_limb(cell, green, quality):
@@ -133,6 +135,33 @@ def _sword_grip(cell, red, green_minus_blue):
 
 def _steel(band):
     return (band.min(axis=2) >= 125) & (np.ptp(band, axis=2) <= 36)
+
+
+def _set_stone(cell, corner, quality):
+    # A red corner fragment can be the tip of a stone in the artwork. Verify
+    # one connected stone crossing both inner edges, its bezel and clear space
+    # toward the outer corner where separate markers appear.
+    cx, cy, cw, ch = cv2.boundingRect(corner.astype(np.uint8))
+    if cx != 0 or cw > 3 or cy < 6 or cy + ch != corner.shape[0]:
+        return False
+    if _background(cell[5:16, 49:60], quality).mean() < .77:
+        return False
+    b, g, r = np.moveaxis(cell.astype(np.int16), -1, 0)
+    red = (r >= 145) & (r - g >= 70) & (r - b >= 66)
+    _, components, stats, _ = cv2.connectedComponentsWithStats(red.astype(np.uint8))
+    labels = np.unique(components[5:19, 45:60][corner])
+    if len(labels) != 1:
+        return False
+    x, y, w, h, area = stats[labels[0]]
+    if not (16 <= x <= 23 and 9 <= y <= 14 and 24 <= w <= 32 and 12 <= h <= 17
+            and 245 <= area <= 390 and x + w <= 50):
+        return False
+    stone = components == labels[0]
+    fringe = (cv2.dilate(stone.astype(np.uint8), np.ones((5, 5), np.uint8)) != 0) & ~stone
+    gold = fringe & (r >= 151) & (g - b >= 65) & (r - g >= 10) & (r - g <= 91)
+    return (np.count_nonzero(gold[:, :x + 2]) >= 11 and np.count_nonzero(gold[:, x + w - 2:]) >= 11
+            and np.count_nonzero(gold[:y + 2]) >= 17 and np.count_nonzero(gold[y + h - 2:]) >= 17
+            and _steel(cell[45:55, 13:44]).mean() >= .32)
 
 
 def _bow_limb(cell, corner, quality):
