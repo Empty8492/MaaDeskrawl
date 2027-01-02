@@ -49,6 +49,16 @@ try {
     }
     const data = {
       automation,
+      local_games: {
+        enabled: true,
+        busy: false,
+        steam: {
+          known: true,
+          logged_in: true,
+          games: { deskrawl: false, tbh: true, throne: false },
+          cloud: { deskrawl: 'unknown', tbh: 'running', throne: 'unknown' },
+        },
+      },
       items: [
         {
           id: '1',
@@ -79,9 +89,11 @@ try {
       stats: {},
     }
     const records = []
+    const localCalls = []
     let rev = 1
     window.mock = {
       records,
+      localCalls,
       automation,
       event(kind, detail) {
         automation.events.unshift({
@@ -116,6 +128,21 @@ try {
         rev += 1
       },
     }
+    async function localAction(operation) {
+      localCalls.push(operation)
+      const local = data.local_games
+      local.busy = true
+      local.operation = operation
+      rev += 1
+      await new Promise((resolve) => { window.mock.finishLocal = resolve })
+      local.busy = false
+      const starting = operation === 'games-start'
+      for (const game of ['deskrawl', 'tbh', 'throne']) local.steam.games[game] = starting
+      local.steam.cloud.tbh = starting ? 'running' : 'synced'
+      local.receipt = { ok: true, message: starting ? '模拟开启结果已核对' : '模拟关闭结果已核对' }
+      rev += 1
+      return local.receipt
+    }
     window.pywebview = {
       api: {
         snapshot: async (prev) =>
@@ -123,6 +150,12 @@ try {
             ? { revision: String(rev) }
             : { revision: String(rev), data: structuredClone(data) },
         preferences: async () => ({}),
+        start_local_games: async () => localAction('games-start'),
+        exit_local_games: async () => localAction('games-exit'),
+        open_web_console: async () => {
+          localCalls.push('open-web')
+          return { ok: true, message: '模拟打开网页' }
+        },
         save_automation: async (settings) => {
           records.push({ method: 'save', settings })
           automation.settings = { ...automation.settings, ...settings }
@@ -207,6 +240,31 @@ try {
   assert.match(await page.locator('.teal .game-countdown strong').innerText(), /^\d\d:\d\d$/)
   await accessible()
   await takeShot('home')
+  const localGames = page.getByRole('region', { name: '本机游戏', exact: true })
+  await btn('一键关闭游戏').click()
+  assert.match(await page.getByRole('dialog').innerText(), /在本机关闭三款游戏.*交还键鼠.*Steam 云存档/s)
+  await btn('取消').click()
+  assert.deepEqual(await page.evaluate(() => window.mock.localCalls), [])
+  await btn('一键关闭游戏').click()
+  await btn('确认在本机关闭三款游戏').click()
+  await page.waitForFunction(() => window.mock.localCalls.length === 1)
+  assert.equal(await btn('提交中…').isDisabled(), true)
+  await page.keyboard.press('Escape')
+  assert.equal(await page.getByRole('dialog').count(), 1)
+  await page.evaluate(() => window.mock.finishLocal())
+  await localGames.getByText('模拟关闭结果已核对', { exact: true }).waitFor()
+  await localGames.getByText('已核实同步', { exact: true }).waitFor()
+  assert.equal(await btn('一键关闭游戏').isDisabled(), true)
+  await btn('一键开启游戏').click()
+  await btn('确认在本机开启三款游戏').click()
+  await page.waitForFunction(() => window.mock.localCalls.length === 2)
+  await page.evaluate(() => window.mock.finishLocal())
+  await localGames.getByText('模拟开启结果已核对', { exact: true }).waitFor()
+  assert.equal(await btn('一键开启游戏').isDisabled(), true)
+  await btn('偏好设置').click()
+  await btn('打开网页登录页').click()
+  assert.deepEqual(await page.evaluate(() => window.mock.localCalls), ['games-exit', 'games-start', 'open-web'])
+  await page.keyboard.press('Escape')
   await btn('打开桌面破坏神主页').press('Enter')
   await title('桌面破坏神')
   await autoChest.getByText('已关闭', { exact: true }).waitFor()
@@ -446,6 +504,11 @@ try {
   })
   await btn('刷新本地记录').click()
   await page.waitForFunction(() => document.querySelector('.overview-control .primary').disabled)
+  assert.equal(await btn('一键开启游戏').isDisabled(), true)
+  assert.equal(await btn('一键关闭游戏').isDisabled(), true)
+  await btn('偏好设置').click()
+  assert.equal(await btn('打开网页登录页').isDisabled(), true)
+  await page.keyboard.press('Escape')
   await btn('桌面破坏神').click()
   await title('桌面破坏神')
   await autoChest.getByText('已关闭', { exact: true }).waitFor()
@@ -456,6 +519,7 @@ try {
   assert.equal(await autoCorrodeSwitch.isDisabled(), true)
   await btn('总览').click()
   await page.setViewportSize({ width: 390, height: 820 })
+  assert.equal(await localGames.evaluate((panel) => panel.scrollWidth <= panel.clientWidth), true)
   await btn('打开Task Bar Hero主页').click()
   await title('Task Bar Hero')
   assert.equal(
@@ -465,7 +529,7 @@ try {
     true,
   )
   assert.deepEqual(errors, [])
-  console.log('通过 · 官方图片、各游戏主页、模式切换、仓库清箱、TBH 自动腐蚀、设置、记录及只读控制')
+  console.log('通过 · 本机游戏控制、Steam 云存档、各游戏主页、模式切换、仓库清箱、设置和只读控制')
 } finally {
   await browser.close()
 }

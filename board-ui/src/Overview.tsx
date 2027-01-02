@@ -52,7 +52,7 @@ import {
   type Go,
   type Show,
 } from './parts'
-import { Countdown, GameBanner, OverviewControls, type AskControl } from './Automation'
+import { Countdown, GameBanner, LocalGameControls, OverviewControls, type AskControl } from './Automation'
 import LootRecent from './LootRecent'
 import { includedLoot, lootName, lootStats, orangeLoot } from './lootModel'
 
@@ -680,6 +680,7 @@ export default function Overview({
   return (
     <div className="overview">
       <OverviewControls data={data} go={go} ask={ask} />
+      <LocalGameControls data={data} ask={ask} />
       <div className={'games' + (liveThrone ? ' games-three' : '')}>
         <GameCard data={data} gameKey="deskrawl" go={go} ask={ask} show={show} />
         <GameCard data={data} gameKey="tbh" go={go} ask={ask} show={show} />

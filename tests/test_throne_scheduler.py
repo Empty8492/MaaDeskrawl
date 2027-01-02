@@ -82,6 +82,35 @@ class TripleControls(TestCase):
                 stream.options["throne_forge"] = False
                 self.assertFalse(stream.matches(settings))
 
+    def test_paused_throne_closes_the_device_and_keeps_hold_until_explicit_resume(self):
+        with patch.object(scheduler, "ROOT", self.folder):
+            stream = scheduler.ThroneStream(Mock())
+        automation.change(self.c, "start-throne")
+        stream.sign = (self.c["throne"]["session"], None)
+        stream.mode = self.c["settings"]["throne_mode"]
+        old_device = stream.dev = Mock()
+        old_worker = stream.worker = Mock()
+        stream.hold = True
+        stream.task = (1, 0)
+
+        automation.change(self.c, "pause-throne")
+        stream.scan(self.c)
+        old_device.close.assert_called_once()
+        old_worker.close.assert_called_once()
+        self.assertIsNone(stream.dev)
+        self.assertIsNone(stream.task)
+        self.assertTrue(stream.view(self.c)["hold"])
+        stream.scan(self.c)
+        self.assertTrue(stream.view(self.c)["hold"])
+
+        automation.change(self.c, "resume-throne")
+        new_worker = Mock(state={"hold": False})
+        with patch("deskrawl.throne_device.ThroneDevice", return_value=Mock()), patch.object(
+                scheduler, "worker_for", return_value=new_worker):
+            stream.scan(self.c)
+        new_worker.observe.assert_called_once()
+        self.assertFalse(stream.view(self.c)["hold"])
+
     def test_a_cold_start_both_does_not_start_stale_throne(self):
         automation.change(self.c, "start-throne")
         automation.atomic(self.folder/"config.json", self.c)

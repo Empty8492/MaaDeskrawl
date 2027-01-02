@@ -188,6 +188,39 @@
   flex-wrap: wrap;
   justify-content: flex-end;
 }
+.local-games {
+  display: grid;
+  gap: 8px;
+  padding: 9px 13px 9px 16px;
+}
+.local-games-bar,
+.local-games-cloud,
+.local-games-cloud ul {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.local-games-bar {
+  justify-content: space-between;
+}
+.local-games-cloud,
+.local-games-receipt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.local-games-cloud ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.local-games-cloud li b {
+  color: var(--body);
+  font-weight: 550;
+}
+.local-games-receipt {
+  margin: 0;
+}
 .control-actions .primary,
 .automation-save .primary {
   min-height: 34px;

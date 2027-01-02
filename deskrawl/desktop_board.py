@@ -1,5 +1,6 @@
 """Local dashboard with optional read-only community market queries."""
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime
 import hashlib
@@ -15,6 +16,7 @@ from .loot_icons import LootIcons
 
 BASE = Path(__file__).resolve().parents[1]
 UI = BASE / 'board-ui' / 'dist' / 'index.html'
+WEB_CONSOLE = 'https://maa-deskrawl-live.empty8492.chatgpt.site'
 
 
 def safe_cell(value):
@@ -30,6 +32,8 @@ class BoardAPI:
         self._dir = directory
         self._readonly = readonly
         self._lock = threading.RLock()
+        self._games_lock = threading.Lock()
+        self._games_status = {'busy': False}
         self._reader = BoardData(directory)
         self._art = LootIcons(directory)
         from .harvest_book import HarvestBook
@@ -39,8 +43,10 @@ class BoardAPI:
         self._prefs_path = directory / 'board-preferences.json'
 
     def snapshot(self, previous=''):
+        local_games = self._local_games_status()
         with self._lock:
             data = self._reader.snapshot()
+            data['local_games'] = local_games
             if not self._readonly and self._dir.resolve() == (BASE / 'runtime').resolve():
                 # A paused worker can outlive its last fresh heartbeat.
                 from . import control
@@ -70,6 +76,51 @@ class BoardAPI:
             data['icons'] = {**self._icons,**self._book.icons}
             data['readonly'] = self._readonly
             return {'revision': revision, 'data': data}
+
+    def _can_control_local_games(self):
+        return not self._readonly and self._dir.resolve() == (BASE / 'runtime').resolve()
+
+    def _local_games_status(self):
+        if not self._can_control_local_games():
+            return {'enabled': False, 'busy': False}
+        from . import web_steam
+        return {'enabled': True, **self._games_status, 'steam': web_steam.status()}
+
+    def _local_game_action(self, action):
+        if not self._can_control_local_games():
+            return {'ok': False, 'message': '当前处于只读预览'}
+        if not self._games_lock.acquire(blocking=False):
+            return {'ok': False, 'message': '本机已有游戏操作进行中'}
+        result = {'ok': False, 'message': '未能确认操作结果，请检查本机游戏和 Steam'}
+        self._games_status = {'busy': True, 'operation': action}
+        try:
+            from . import web_controls
+            # Slow game and cloud verification has no dependency on the snapshot lock.
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                result = worker.submit(web_controls.execute, action).result()
+        except Exception:
+            logging.warning('本机游戏操作结果未确认')
+        finally:
+            self._games_status = {'busy': False, 'operation': action, 'receipt': result}
+            self._games_lock.release()
+        return result
+
+    def start_local_games(self):
+        return self._local_game_action('games-start')
+
+    def exit_local_games(self):
+        return self._local_game_action('games-exit')
+
+    def open_web_console(self):
+        import webbrowser
+        if not self._can_control_local_games():
+            return {'ok': False, 'message': '当前处于只读预览'}
+        try:
+            if webbrowser.open_new_tab(WEB_CONSOLE):
+                return {'ok': True, 'message': '已打开网页登录页'}
+        except (OSError, webbrowser.Error):
+            pass
+        return {'ok': False, 'message': '无法打开浏览器'}
 
     @staticmethod
     def _validated_preferences(prefs):

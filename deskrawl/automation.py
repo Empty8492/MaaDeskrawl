@@ -178,13 +178,24 @@ def change(c,action,active=False):
     return c
 
 
-def request(action):
+def request(action, *, guard=None, keep_session=False):
     from . import control
     try:
         if action not in VALID:raise ValueError("无效操作")
         with locked(ROOT):
             c=config(ROOT)
             live=running()
+            if guard is not None:
+                guard(c,live)
+            if keep_session:
+                game=action.removeprefix("start-")
+                if guard is None or game not in GAMES:
+                    raise ValueError("继续原会话需要核实交接")
+                old=c[game]
+                if (old["enabled"] or old["paused"] or not old.get("session")
+                        or type(old.get("started")) not in (int,float)
+                        or (game!="throne" and old.get("resume_token")!=old.get("resumed"))):
+                    raise ValueError("上一会话仍需核实")
             if action!=CHEST_ACTION:
                 target_games=TARGETS[action.split("-")[1]]
                 if (live and "throne" in target_games and action.startswith(("start-", "resume-"))
@@ -208,7 +219,10 @@ def request(action):
                         or trip.get("stage")!="farm" or status.get("hold") or status.get("passive")
                         or (trip.get("chest_job") or {}).get("active")):
                     raise ValueError("请等桌破回到灰 4 战斗，再开始清理仓库宝箱")
-            change(c,action,live)
+            if keep_session:
+                old.update(enabled=True,paused=False)
+            else:
+                change(c,action,live)
             atomic(ROOT/"config.json",c)
             if action==CHEST_ACTION:
                 return {"ok":True,"message":"已排队清理仓库宝箱，等待空闲后回城"}

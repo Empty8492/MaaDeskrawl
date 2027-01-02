@@ -329,7 +329,10 @@ class ThroneStream(Stream):
         if not entry["enabled"] or entry["paused"]:
             self.task = None
             if self.dev is not None:
+                # Closing the panel connection must not acknowledge an incident.
+                prior_hold = self.hold
                 self.reset(sign)
+                self.hold = prior_hold
             return .25
         if self.hold or time.monotonic() < self.rebind_at:
             self.task = None

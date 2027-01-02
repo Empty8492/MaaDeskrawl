@@ -78,6 +78,14 @@ const nav = {
   'automation-settings': Settings2,
 }
 const controls: Record<Exclude<Command, AutomationCommand>, [string, string]> = {
+  'games-start': [
+    '在本机开启三款游戏',
+    '通过本机 Steam 开启桌面破坏神、Task Bar Hero 和挂机王座。若有上次安全关闭留下的会话记录，游戏经核实后会请求恢复对应助手。',
+  ],
+  'games-exit': [
+    '在本机关闭三款游戏',
+    '等待助手交还键鼠并核对未完成的操作，再正常关闭桌面破坏神、Task Bar Hero 和挂机王座，检查 Steam 云存档同步结果。',
+  ],
   'warehouse-chests-deskrawl': [
     '清理仓库宝箱',
     '本次手动清箱独立于日常自动开箱设置。逐页取出免费且未锁定的宝箱，每批最多取空格的一半，按内含数量预留空间。整批开完后读日志。商店会一键出售全背包未锁定的普通、优秀、稀有装备，包括原有物品。普通角色传奇分解为材料，仆从和特殊装备保留，最后全部存入并回灰 4。',
@@ -340,11 +348,21 @@ function Settings({
   prefs,
   change,
   close,
+  canOpenWeb,
 }: {
   prefs: Prefs
   change: (p: Partial<Prefs>) => void
   close: () => void
+  canOpenWeb: boolean
 }) {
+  async function openWeb() {
+    try {
+      const result = await bridge()?.open_web_console?.()
+      if (!result?.ok) toast.error(result?.message || '无法打开网页登录页')
+    } catch {
+      toast.error('无法打开网页登录页')
+    }
+  }
   return (
     <Modal title="看板偏好" subtitle="这些选项只影响看板的显示。" close={close}>
       <div className="pref-row">
@@ -385,6 +403,13 @@ function Settings({
           </button>
         </div>
       ))}
+      <div className="pref-row">
+        <span>远程看板</span>
+        <button className="button" disabled={!canOpenWeb} onClick={openWeb}>
+          打开网页登录页
+          <ArrowUpRight size={15} aria-hidden="true" />
+        </button>
+      </div>
       <div className="privacy">
         <HardDrive size={17} />
         数据保存在本地，关闭窗口不会停止收存或观察。
@@ -458,10 +483,12 @@ function Confirm({
   saveFirst?: Partial<AutomationSettings>
 }) {
   const [sending, setSending] = useState(false)
+  const inFlight = useRef(false)
   const [label, message] = commandCopy(action, { ...settings, ...saveFirst })
-  const dangerous = action.startsWith('stop-') || action === 'warehouse-chests-deskrawl'
+  const dangerous = action.startsWith('stop-') || action === 'warehouse-chests-deskrawl' || action === 'games-exit'
   async function send() {
-    if (sending) return
+    if (inFlight.current) return
+    inFlight.current = true
     setSending(true)
     try {
       const api = bridge()
@@ -473,7 +500,11 @@ function Confirm({
           return
         }
       }
-      const result = await api?.request(action)
+      const result = await (action === 'games-start'
+        ? api?.start_local_games?.()
+        : action === 'games-exit'
+          ? api?.exit_local_games?.()
+          : api?.request(action))
       if (!result?.ok) toast.error(result?.message || '请求失败')
       else toast.success(result.message)
       onUpdate()
@@ -481,6 +512,7 @@ function Confirm({
     } catch {
       toast.error('控制请求未确认，请检查当前状态')
     } finally {
+      inFlight.current = false
       setSending(false)
     }
   }
@@ -783,7 +815,14 @@ function App() {
               settings={() => setDialog('settings')}
             />
           )}
-          {dialog === 'settings' && <Settings close={close} prefs={prefs} change={change} />}
+          {dialog === 'settings' && (
+            <Settings
+              close={close}
+              prefs={prefs}
+              change={change}
+              canOpenWeb={!data.readonly && !!data.local_games?.enabled && !!bridge()?.open_web_console}
+            />
+          )}
           {dialog === 'rules' && (
             <Rules close={close} auto={data.flags.auto_return} throne={!!data.automation?.throne} />
           )}
@@ -794,7 +833,7 @@ function App() {
               settings={data.automation?.settings}
               saveFirst={pending?.settings}
               close={() => setPending(undefined)}
-              onUpdate={() => refresh()}
+              onUpdate={() => refresh(false, true)}
             />
           )}
           <Toaster theme={look} position="bottom-right" richColors closeButton duration={3200} />

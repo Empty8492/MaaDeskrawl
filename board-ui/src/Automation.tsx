@@ -39,6 +39,7 @@ import {
   type AutomationSettings,
   type AutomationGame,
   type AutomationState,
+  type CloudState,
   type Command,
   type Data,
   type Game,
@@ -101,6 +102,72 @@ export function Countdown({ state }: { state?: Timetable }) {
 }
 
 export type AskControl = (command: Command, settings?: Partial<AutomationSettings>) => void
+
+const cloudStateNames: Record<CloudState, string> = {
+  running: '游戏运行中',
+  pending: '等待同步',
+  synced: '已核实同步',
+  error: '同步失败',
+  unsupported: '未启用云存档',
+  unknown: '未核实',
+}
+const localGameNames = { deskrawl: '桌面破坏神', tbh: 'TBH', throne: '挂机王座' }
+const localGameIds = ['deskrawl', 'tbh', 'throne'] as const
+
+export function LocalGameControls({ data, ask }: { data: Data; ask: AskControl }) {
+  const state = data.local_games
+  if (!state) return null
+  const { steam, busy, receipt, operation } = state
+  const canControl = state.enabled && !data.readonly && !busy && steam?.known === true
+  const running = localGameIds.filter((game) => steam?.games[game]).length
+  const status = !state.enabled || data.readonly
+    ? '只读预览'
+    : steam?.known
+      ? `${running} / 3 运行中${steam.logged_in ? '' : ' · Steam 登录待核'}`
+      : 'Steam 状态待核实'
+  return (
+    <section className="panel local-games" aria-labelledby="local-games-heading">
+      <div className="local-games-bar">
+        <div className="overview-control-summary">
+          <Gamepad2 size={17} aria-hidden="true" />
+          <strong id="local-games-heading">本机游戏</strong>
+          <span>{status}</span>
+        </div>
+        <div className="control-actions">
+          <button
+            className="button"
+            disabled={!canControl || !steam?.logged_in || running === localGameIds.length}
+            onClick={() => ask('games-start')}
+          >
+            <Play size={15} aria-hidden="true" />
+            一键开启游戏
+          </button>
+          <button className="button" disabled={!canControl || !running} onClick={() => ask('games-exit')}>
+            <Power size={15} aria-hidden="true" />
+            一键关闭游戏
+          </button>
+        </div>
+      </div>
+      {steam?.known && (
+        <div className="local-games-cloud">
+          <span>Steam 云存档</span>
+          <ul aria-label="Steam 云存档状态">
+            {localGameIds.map((game) => (
+              <li key={game}>
+                {localGameNames[game]} <b>{cloudStateNames[steam.cloud[game]] ?? cloudStateNames.unknown}</b>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {(busy || receipt) && (
+        <p className="local-games-receipt" role="status">
+          {busy ? (operation === 'games-exit' ? '正在核对关闭及云同步' : '正在核对游戏启动') : receipt?.message}
+        </p>
+      )}
+    </section>
+  )
+}
 
 export function OverviewControls({ data, ask, go }: { data: Data; ask: AskControl; go: Go }) {
   if (!data.automation) return null

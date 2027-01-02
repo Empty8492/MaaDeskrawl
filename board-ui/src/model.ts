@@ -415,6 +415,20 @@ export type MarketUpdate = {
   updated_at: string | null
   limited: boolean
 }
+export type LocalGameCommand = 'games-start' | 'games-exit'
+export type CloudState = 'running' | 'pending' | 'synced' | 'error' | 'unsupported' | 'unknown'
+export type LocalGames = {
+  enabled: boolean
+  busy: boolean
+  operation?: LocalGameCommand
+  receipt?: Result
+  steam?: {
+    known: boolean
+    logged_in: boolean
+    games: Record<AutomationGame, boolean>
+    cloud: Record<AutomationGame, CloudState>
+  }
+}
 export type Data = {
   flags: { paused: boolean; stop: boolean; observer_stop: boolean; auto_return: boolean }
   status: State
@@ -440,6 +454,7 @@ export type Data = {
   warnings: string[]
   readonly?: boolean
   automation?: AutomationData
+  local_games?: LocalGames
 }
 export type Summary = { name: string; known: number; unknown: number; occurrences: number; when: string }
 export type Row = Record<string, unknown>
@@ -691,6 +706,7 @@ export type AutomationAction = 'start' | 'pause' | 'resume' | 'stop'
 export type AutomationCommand = `${AutomationAction}-${AutomationGame | 'both' | 'all'}`
 export type Command =
   | AutomationCommand
+  | LocalGameCommand
   | 'warehouse-chests-deskrawl'
   | 'pause-gray'
   | 'resume-gray'
@@ -711,6 +727,9 @@ export interface Bridge {
   refresh_market_all?(): Promise<Result>
   loot_evidence?(id: string): Promise<{ ok: boolean; image?: string; message?: string }>
   open_market?(id: string): Promise<Result>
+  start_local_games?(): Promise<Result>
+  exit_local_games?(): Promise<Result>
+  open_web_console?(): Promise<Result>
 }
 declare global {
   interface Window {
