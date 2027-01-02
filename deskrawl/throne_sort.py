@@ -4,6 +4,9 @@ from __future__ import annotations
 import time
 from uuid import uuid4
 
+import cv2
+import numpy as np
+
 from .device import Blocked, save
 
 
@@ -21,7 +24,43 @@ def _occupancy(panel):
     return None
 
 
-def _read_inventory(job, hwnd, expected, label, folder):
+def _new_equipment(frame,reader):
+    """Read the equipment tab's red unread count, never the materials counter."""
+    h,w=frame.shape[:2]
+    if abs(w/509-h/751)>.02:
+        return None
+    image=cv2.resize(frame,(509,751),interpolation=cv2.INTER_AREA)
+    b,g,r=cv2.split(image[317:343,34:67].astype(np.int16))
+    red=((r>140)&(r-g>60)&(r-b>60)).astype(np.uint8)
+    if not red.any():
+        return 0
+    x,y,width,height=cv2.boundingRect(red)
+    if not (6<=x<=9 and 5<=y<=8 and 17<=width<=21 and 14<=height<=17
+            and 155<=red.sum()<=248):
+        return None
+    ink=image[326:336,44:58].min(axis=2)
+    glyphs=cv2.connectedComponentsWithStats((ink>160).astype(np.uint8))[2][1:]
+    if len([n for n in glyphs if n[3]>=6])!=2:
+        return None
+    crop=cv2.resize(np.pad(ink,((1,1),(2,2))),None,fx=4,fy=4,interpolation=cv2.INTER_CUBIC)
+    texts=reader._ocr([crop,255-crop])
+    if len(texts)!=2 or texts[0][0]!=texts[1][0] or min(p for _,p in texts)<.98:
+        return None
+    number=texts[0][0]
+    return int(number) if number in {str(n) for n in range(10,22)} else None
+
+
+def _concurrent(before,panel,badge):
+    """Count incoming slots independently of their origin. Never infer drops."""
+    bag=_occupancy(panel)
+    if not before or not bag or before.get("unread")!=0 or type(badge) is not int or not 10<=badge<=21:
+        return False
+    old,now=before.get("carried"),panel.data.get("carried")
+    return (type(old) is int and type(now) is int and 0<=now<old<=20
+            and old-now<=badge-1 and bag==(before["bag_used"]-9+badge,before["capacity"]))
+
+
+def _read_inventory(job, hwnd, expected, label, folder, *, before=None):
     """The smith stays foreground. Read its sibling without focusing it."""
     dev = job.dev
     end = time.monotonic()+15
@@ -35,11 +74,16 @@ def _read_inventory(job, hwnd, expected, label, folder):
         frame = dev._view(hwnd).frame()
         panel = job.w.panels.identify(frame)
         dev._permission()
-        if _occupancy(panel)==expected:
-            if previous==windows[hwnd] and dev.refresh()==windows:
+        bag=_occupancy(panel)
+        unread=_new_equipment(frame,job.w.panels.reader) if bag and (not before or bag!=expected) else None
+        if bag==expected or _concurrent(before,panel,unread):
+            observed=(windows[hwnd],bag,unread,panel.data.get("carried"))
+            if previous==observed and dev.refresh()==windows:
                 save(folder/(label+".png"),frame)
+                if unread is not None:
+                    panel.data["unread"]=unread
                 return panel
-            previous = windows[hwnd]
+            previous = observed
         else:
             previous = None
         if time.monotonic() >= end:
@@ -99,10 +143,11 @@ def sort_equipment(job):
     evidence="forge-"+uuid4().hex
     folder=w.folder/"throne"/"evidence"/evidence
     save(folder/"preview.png",job.last_frame)
-    _read_inventory(job,h,bag,"before",folder)
+    inventory=_read_inventory(job,h,bag,"before",folder)
     quality=preview.data["quality"]
     levels=preview.data["levels"]
     before=dict(bag_used=used,capacity=size,quality=quality,levels=levels,
+                unread=inventory.data.get("unread"),carried=inventory.data.get("carried"),
                 signature=preview.data["signature"],count=9,evidence=evidence)
     job._click(preview,"combine",fields=_PREVIEW,
                intent=("装备合成",quality+"装备 9 合 1",before,0))
@@ -116,18 +161,23 @@ def sort_equipment(job):
     if not completed(result):
         raise Blocked("合成结果待核")
     save(folder/"result.png",job.last_frame)
-    final=_read_inventory(job,h,(used-8,size),"after",folder)
+    final=_read_inventory(job,h,(used-8,size),"after",folder,before=before)
+    actual=final.data["bag_used"]
+    incoming=actual-(used-8)
     output=result.data["result_quality"]
     level=result.data["result_level"]
-    after=dict(bag_used=used-8,capacity=size,quality=output,item_level=level,count=1,
+    after=dict(bag_used=actual,capacity=size,quality=output,item_level=level,count=1,
                freed=8,evidence=evidence)
+    if incoming:
+        after.update(incoming=incoming,unread=final.data["unread"],carried=final.data["carried"])
     loot=[dict(name="装备",quality=quality,item_level=n,kind="合成消耗",
                count=levels.count(n),unit="件",evidence=evidence) for n in sorted(set(levels))]
     loot.append(dict(name="装备",quality=output,item_level=level,kind="合成产物",count=1,
                      unit="件",evidence=evidence))
     grades="、".join(f"{n} 级×{levels.count(n)}" for n in sorted(set(levels)))
-    job._confirm(after,f"{quality}装备 9 件（{grades}）合成{output} {level} 级装备 1 件，装备包 {used} → {used-8} 格",loot=loot)
+    note=f"，同期另进包 {incoming} 件，来源按管家日志另核" if incoming else ""
+    job._confirm(after,f"{quality}装备 9 件（{grades}）合成{output} {level} 级装备 1 件，装备包 {used} → {actual} 格"+note,loot=loot)
     w.accept(final)
-    if size-used+8<=w.cfg["throne_free"]:
+    if size-actual<=w.cfg["throne_free"]:
         w._due["整理"]=time.time()+30
         w._details(checked_整理={"session":w.session,"next":w._due["整理"]})

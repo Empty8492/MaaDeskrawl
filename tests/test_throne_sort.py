@@ -137,6 +137,39 @@ class EquipmentTest(TestCase):
                          {1:1,10:1,20:6,30:1})
         self.assertEqual([row["item_level"] for row in rows if row["kind"]=="合成产物"],[20])
 
+    def test_simultaneous_new_gear_needs_independent_counter_and_follower(self):
+        self.bag.data.update(bag_used=172,carried=20)
+        self.after.data.update(bag_used=180,carried=6)
+        with patch("deskrawl.throne_sort._new_equipment",side_effect=[0,0,17,17]):
+            self.job.perform("整理")
+        self.assertIsNone(self.w.ledger.pending_action())
+        self.assertEqual(self.clicks.count((460,548)),1)
+        action=snapshot(self.root)["actions"][0]
+        self.assertEqual(action["after"]["bag_used"],180)
+        self.assertEqual(action["after"]["incoming"],16)
+        self.assertEqual(action["after"]["freed"],8)
+        self.assertNotIn("进包",[i["kind"] for i in snapshot(self.root)["loot"]])
+
+    def test_no_explanation_from_changed_bag_alone(self):
+        from deskrawl.throne_sort import _concurrent
+        before=dict(bag_used=172,capacity=180,unread=0,carried=20)
+        self.after.data.update(bag_used=180,carried=6)
+        for badge in [None,0,15,16,18,20,True]:
+            self.assertFalse(_concurrent(before,self.after,badge))
+        for change in (dict(unread=None),dict(unread=1),dict(carried=6),dict(capacity=200)):
+            self.assertFalse(_concurrent({**before,**change},self.after,17))
+        self.after.data.update(carried=1)
+        self.assertFalse(_concurrent(before,self.after,17))
+
+    def test_disagreeing_new_badges_leave_transaction_pending(self):
+        self.bag.data.update(bag_used=172,carried=20)
+        self.after.data.update(bag_used=180,carried=6)
+        self.w.panels.identify.side_effect=[self.bag,self.bag,self.after,self.after,Blocked("不一致")]
+        with patch("deskrawl.throne_sort._new_equipment",side_effect=[0,0,17,16]),self.assertRaises(Blocked):
+            self.job.perform("整理")
+        self.assertTrue(self.w.ledger.pending_action())
+        self.assertEqual(self.clicks.count((460,548)),1)
+
     def test_fresh_bag_overrides_previous_full(self):
         self.w.state.update(bag_used=180,capacity=180)
         self.bag.data.update(bag_used=169)

@@ -81,7 +81,7 @@ def _background(cell, quality):
     return cv2.inRange(cell, (91, 49, 77), (136, 77, 112)) != 0
 
 
-def _empty_slot(cell, *, material=False):
+def _empty_slot(cell, *, material=False, notice=False):
     inset = cell[8:-8, 8:-8].copy()
     if material:
         # Both arms of the faint plus must remain over the empty brown pocket.
@@ -89,6 +89,12 @@ def _empty_slot(cell, *, material=False):
                _cover(cell[31:34, 27:37], (64, 79, 98), (128, 147, 165))) < .62:
             return False
         inset[16:34, 16:34] = (40, 58, 82)
+    if notice:
+        # A fading acquisition notice can tint the top of the bottom row.
+        # Keep both plus arms and the untinted part under the usual checks.
+        if _cover(inset[:17], (32, 47, 68), (56, 72, 95)) < .98:
+            return False
+        inset = inset[17:]
     return _cover(inset, (34, 51, 74), (47, 65, 90)) >= .97
 
 
@@ -296,8 +302,13 @@ def read_forge(frame, reader) -> Panel | None:
 
     cells = [image[y:y + 65, x:x + 65] for x, y in _SLOTS]
     output = image[321:404, 315:398]
-    if all(_empty_slot(cell, material=True) for cell in cells):
+    empty = [_empty_slot(cell, material=True) for cell in cells]
+    if all(empty):
         _read_empty(image, gray, reader, output, panel)
+    elif all(empty[:6]) and all(
+        known or _empty_slot(cell, material=True, notice=True) for known, cell in zip(empty[6:], cells[6:])
+    ):
+        _read_empty(image, gray, reader, output, panel, notice=True)
     else:
         _read_preview(image, gray, reader, cells, output, panel)
     return panel
@@ -308,7 +319,7 @@ def _forge_layout(image):
             and _cover(image[306:315, 346:367], (116, 144, 162), (178, 199, 222)) >= .34)
 
 
-def _read_empty(image, gray, reader, output, panel):
+def _read_empty(image, gray, reader, output, panel, *, notice=False):
     if not _empty_odds(image) or _cover(image[443:462, 198:216], (126, 176, 201), (205, 235, 252)) < .90:
         return
     fill, details = _text(reader, gray, ((211, 443, 287, 464), (310, 405, 373, 427)))
@@ -322,8 +333,11 @@ def _read_empty(image, gray, reader, output, panel):
         if level not in _RESULT_LEVELS:
             return
         panel.data.update(result_quality=quality, result_level=int(level))
+    elif notice:
+        return
     panel.page = "empty"
-    panel.buttons["fill"] = _FILL
+    if not notice:
+        panel.buttons["fill"] = _FILL
 
 
 def _read_preview(image, gray, reader, cells, output, panel):

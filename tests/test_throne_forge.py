@@ -141,6 +141,31 @@ class ForgeTests(unittest.TestCase):
                 self.assertEqual(panel.data, {"result_quality": quality, "result_level": level})
                 self.assertEqual(set(panel.buttons), {"close", "fill"})
 
+    def test_fading_notice_allows_a_verified_result_without_a_fill_target(self):
+        x, y = _ORIGINS[6]
+        frame = _forge(result="稀有", result_level=20)
+        frame[y + 8:y + 17, x + 8:x + 57] = (52, 68, 89)
+        panel = read_forge(frame, _reader(("一键放入", "概率详情"), ("20",)))
+        self.assertEqual(panel.page, "empty")
+        self.assertEqual(panel.data, {"result_quality": "稀有", "result_level": 20})
+        self.assertEqual(set(panel.buttons), {"close"})
+
+        # The same bottom row cannot enable filling on a fresh forge page.
+        frame[321:404, 315:398] = _forge()[321:404, 315:398]
+        panel = read_forge(frame, _reader(("一键放入", "概率详情")))
+        self.assertEqual(panel.page, "other")
+        self.assertEqual(set(panel.buttons), {"close"})
+
+    def test_notice_coverage_cannot_substitute_for_material_slot_evidence(self):
+        for slot, top, color in ((0, 8, (52, 68, 89)), (6, 8, (128, 139, 149)), (6, 29, (52, 68, 89))):
+            with self.subTest(slot=slot, top=top, color=color):
+                frame = _forge(result="稀有", result_level=20)
+                x, y = _ORIGINS[slot]
+                frame[y + top:y + top + 9, x + 8:x + 57] = color
+                panel = read_forge(frame, _reader())
+                self.assertEqual(panel.page, "other")
+                self.assertEqual(set(panel.buttons), {"close"})
+
     def test_unconfirmed_or_out_of_range_result_does_not_enable_fill(self):
         frame = _forge(result="优秀")
         for level in ("0", "31", "110", "01", ("1", .85)):
