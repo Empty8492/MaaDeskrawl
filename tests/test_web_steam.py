@@ -35,6 +35,7 @@ class SteamTests(TestCase):
         self.window = self.changes.enter_context(patch.object(steam, "_main_window", return_value=7))
         self.launch = self.changes.enter_context(patch.object(steam, "_launch", side_effect=self.spawn))
         self.close = self.changes.enter_context(patch.object(steam, "_post_close", side_effect=self.finish))
+        self.real_vision = steam._visually_ready
         self.visual = self.changes.enter_context(patch.object(steam, "_visually_ready", return_value=True))
 
     def desktop(self):
@@ -122,6 +123,19 @@ class SteamTests(TestCase):
         self.assertFalse(result["verified"]["deskrawl"])
         self.assertFalse(result["ok"])
         self.assertEqual(self.launch.call_count, 3)
+
+    def test_town_is_ready_only_after_rewards_are_cleared(self):
+        import numpy as np
+        from deskrawl import device, rift_vision, town, vision, web_title
+        frame = np.zeros((*vision.SHAPE, 3), dtype=np.uint8)
+        with patch.object(device, "Device") as capture, patch.object(vision, "valid", return_value=False), \
+                patch.object(rift_vision, "hud", return_value=False), patch.object(rift_vision, "win", return_value=False), \
+                patch.object(town, "roof", return_value=(1382, 940)), patch.object(web_title, "reward_visible") as reward:
+            capture.return_value.frame.return_value = frame
+            reward.return_value = True
+            self.assertFalse(self.real_vision("deskrawl"))
+            reward.return_value = False
+            self.assertTrue(self.real_vision("deskrawl"))
 
     def test_start_only_launches_missing_games_and_releases_guard_before_hud_check(self):
         self.running["deskrawl"] = self.processes["deskrawl"]

@@ -263,10 +263,11 @@ def _visually_ready(name):
         device = Device(control=False, game=_GAMES[name].title)
         frame = device.frame()
         if name == "deskrawl":
-            from . import rift_vision, vision, web_title
+            from . import rift_vision, vision, web_title, town
 
             return not web_title.reward_visible(frame) and (
-                vision.valid(frame) or rift_vision.hud(frame) or rift_vision.win(frame))
+                vision.valid(frame) or rift_vision.hud(frame) or rift_vision.win(frame)
+                or (frame.shape[:2] == vision.SHAPE and town.roof(frame) is not None))
         from . import tbh_vision
 
         # The combat strip keeps animating underneath the offline reward.
