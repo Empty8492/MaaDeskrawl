@@ -20,6 +20,22 @@ def market():
 
 
 class OpenMarket(TestCase):
+    def test_vault_offset_still_checks_anchor_and_tooltip(self):
+        f=Mock(session={})
+        job=town.Town(f)
+        im=market()
+        x,y=town.market_vault(im)
+        f.frame.return_value=im
+        job.wait_state=Mock()
+        with patch.object(town,"pause"),patch.object(town,"chest_hover",return_value=True) as tip:
+            job.do_town(im)
+            pos,verify=f.dev.click.call_args.args
+            self.assertEqual(pos,(x+18,y-9))
+            self.assertTrue(verify(im))
+            self.assertFalse(verify(np.roll(im,17,axis=1)))
+            tip.return_value=False
+            self.assertFalse(verify(im))
+
     def test_tooltip_only_moves_mouse_and_never_implies_difficulty(self):
         dev=Mock()
         im=market()

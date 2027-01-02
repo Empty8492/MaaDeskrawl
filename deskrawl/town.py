@@ -164,7 +164,21 @@ def roof(frame):
 
 def chest_hover(frame,point):
     x,y=point
-    return vis.locate(frame,'chest_tip',(x-50,y-91,x+54,y-17))[0]>.83
+    score,center=vis.locate(frame,'chest_tip',(x-50,y-91,x+54,y-17))
+    if score>.83:
+        return True
+    # A flame can light the area behind the storage label. Match the
+    # white lettering independently at the same position, not the glow.
+    if score<.74 or not center or abs(center[0]-x)>18 or not 42<=y-center[1]<=70:
+        return False
+    ref=vis.template('chest_tip')
+    h,w=ref.shape[:2]
+    l,t=center[0]-w//2,center[1]-h//2
+    patch=frame[t:t+h,l:l+w]
+    if patch.shape!=ref.shape:
+        return False
+    mask=lambda bgr:(bgr.min(axis=2)>140).astype(np.uint8)
+    return bool(cv2.matchTemplate(mask(patch),mask(ref),cv2.TM_CCOEFF_NORMED)[0,0]>.83)
 
 
 def uncover_difficulty(dev,frame,info):
@@ -323,13 +337,18 @@ class Town:
         if storage(frame):self.s.pop("stash_pages",None);self.advance("bank");return
         point=roof(frame)
         if point is None:return self.wait_state('未识别雪城储物箱')
+        anchor=point
+        if market_vault(frame)==anchor:
+            # The hero stands over the centre of the lid after a deposit.
+            # Probe its right half, keeping the old tooltip and ownership checks.
+            point=(anchor[0]+18,anchor[1]-9)
         self.dev.hover(point)
         pause(.28)
         f=self.app.frame()
         if not chest_hover(f,point):return self.wait_state("尚未出现储物箱悬停文字")
         def still_chest(view):
             now=roof(view)
-            return (now is not None and max(abs(a-b) for a,b in zip(now,point))<=3
+            return (now is not None and max(abs(a-b) for a,b in zip(now,anchor))<=3
                     and chest_hover(view,point) and not vis.overlay(view))
         self.dev.click(point,still_chest)
         pause(.7)
