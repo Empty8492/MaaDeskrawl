@@ -101,6 +101,28 @@ class SteamTests(TestCase):
         self.assertFalse(steam.start_games(start_guard=self.guard)["ok"])
         self.assertEqual(self.launch.call_count, 1)
 
+    def test_welcome_never_touches_an_existing_game_or_replaced_window(self):
+        welcome = steam._Welcome(self.client)
+        from unittest.mock import Mock
+        guard = Mock()
+        proc = self.processes["deskrawl"]
+        welcome.advance("deskrawl", proc, 7, self.desktop(), guard)
+        welcome.windows["deskrawl"] = (proc, 7)
+        welcome.advance("deskrawl", proc, 8, self.desktop(), guard)
+        welcome.advance("deskrawl", steam._Process(proc.pid, 777, proc.exe), 7, self.desktop(), guard)
+        welcome.sent.add("deskrawl")
+        welcome.advance("deskrawl", proc, 7, self.desktop(), guard)
+        guard.assert_not_called()
+
+    def test_welcome_needs_a_new_hud_after_sending(self):
+        self.visual.side_effect = lambda name: name != "deskrawl"
+        with patch.object(steam._Welcome, "advance") as advance:
+            result = steam.start_games(start_guard=self.guard)
+        self.assertTrue(advance.called)
+        self.assertFalse(result["verified"]["deskrawl"])
+        self.assertFalse(result["ok"])
+        self.assertEqual(self.launch.call_count, 3)
+
     def test_start_only_launches_missing_games_and_releases_guard_before_hud_check(self):
         self.running["deskrawl"] = self.processes["deskrawl"]
 

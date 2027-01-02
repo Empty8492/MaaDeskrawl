@@ -263,12 +263,16 @@ def _visually_ready(name):
         device = Device(control=False, game=_GAMES[name].title)
         frame = device.frame()
         if name == "deskrawl":
-            from . import rift_vision, vision
+            from . import rift_vision, vision, web_title
 
-            return vision.valid(frame) or rift_vision.hud(frame) or rift_vision.win(frame)
+            return not web_title.reward_visible(frame) and (
+                vision.valid(frame) or rift_vision.hud(frame) or rift_vision.win(frame))
         from . import tbh_vision
 
-        return tbh_vision.battle(frame)
+        # The combat strip keeps animating underneath the offline reward.
+        # Do not hand input to the scheduler through a modal.
+        from .web_reward import unobscured
+        return tbh_vision.battle(frame) and unobscured(frame)
     except (Blocked, OSError, RuntimeError, ValueError):
         return False
 
@@ -464,6 +468,67 @@ def _launch(root, game):
     )
 
 
+class _Welcome:
+    """One input lease for just the processes spawned by this launch."""
+    def __init__(self, client):
+        self.client = client
+        self.windows = {}
+        self.sent = set()
+        self.lease = None
+
+    def advance(self, name, process, hwnd, desktop, start_guard):
+        if (name not in ("deskrawl", "tbh") or name in self.sent
+                or self.windows.get(name) != (process, hwnd)):
+            return
+
+        def permitted():
+            state = _desktop()
+            return (state.logged_in and state.client == self.client and not state.uncertain
+                    and state.running.get(name) == process and _main_window(name, process) == hwnd
+                    and not _steam_prompt(state))
+
+        with start_guard() as settings:
+            if not settings:
+                return
+            from . import farm, focus, web_reward, web_title
+            from .device import Device, Blocked
+            if self.lease is None:
+                self.lease = focus.Lease()
+            lease = self.lease
+            lease.permitted = lambda dev: permitted()
+            lease.release_allowed = permitted
+            settings = dict(settings, idle_seconds=max(50, settings["idle_seconds"]))
+            if lease.idle_for() < settings["idle_seconds"] or not permitted():
+                return
+            handles = tuple(_main_window(k, p) for k, p in desktop.running.items())
+            with farm.lock():
+                if name == "deskrawl":
+                    frame = Device(game="Deskrawl", control=False).frame()
+                    reward = web_title.reward_visible(frame)
+                    stage = name if reward else "selected-role"
+                    if stage in self.sent:
+                        return
+                    entry = web_title.DeskrawlTitleEntry(process.pid, hwnd)
+                    if entry.try_enter(settings, permitted=permitted, game_handles=handles,
+                                       lease=lease, reward=reward) != "waiting":
+                        self.sent.add(stage)
+                    return
+                try:
+                    device = Device(game="TaskBarHero", control=True, guard=lease)
+                    if (device.pid, device.hwnd) != (process.pid, hwnd):
+                        return
+                    if web_reward.reward_close_point(device.frame()) is None:
+                        return
+                    lease.begin(handles, settings)
+                    lease.take(device)
+                    web_reward.close_offline_reward(device, on_send=lambda: self.sent.add(name))
+                except Blocked:
+                    # A send may have happened. Only an unobscured HUD permits restart.
+                    pass
+                finally:
+                    lease.finish()
+
+
 def start_games(*, start_guard=nullcontext):
     """Start missing games through Steam, then require their visual HUDs before resuming."""
     if not _OPERATION_LOCK.acquire(blocking=False):
@@ -478,8 +543,10 @@ def start_games(*, start_guard=nullcontext):
         if _steam_prompt(desktop) or "error" in _report(desktop)["cloud"].values():
             return _result(False, "请到电脑端处理 Steam 登录或云存档提示", desktop, verified)
 
-        deadline = time.monotonic() + _WAIT
+        # Allow for the global idle interval, Steam, and the game-specific login screens.
+        deadline = time.monotonic() + 2 * _WAIT
         expected_client = desktop.client
+        welcome = _Welcome(expected_client)
         for name, game in _GAMES.items():
             desktop = _desktop()
             if not desktop.logged_in or desktop.client != expected_client or _steam_prompt(desktop):
@@ -487,6 +554,7 @@ def start_games(*, start_guard=nullcontext):
             if name in desktop.uncertain or name not in desktop.installed:
                 return _result(False, "游戏安装或进程状态待核，请到电脑端检查", desktop, verified)
             if name not in desktop.running:
+                launched = False
                 with start_guard():
                     desktop = _desktop()
                     if (not desktop.logged_in or desktop.client != expected_client or name in desktop.uncertain
@@ -495,6 +563,7 @@ def start_games(*, start_guard=nullcontext):
                     if name not in desktop.running:
                         _forget(name)
                         _launch(desktop.root, game)
+                        launched = True
                 # Do not queue the next title while Steam is still processing
                 # this launch. A prompt or missing process requires inspection.
                 while True:
@@ -503,7 +572,9 @@ def start_games(*, start_guard=nullcontext):
                         return _result(False, "请到电脑端处理 Steam 登录或云存档提示", desktop, verified)
                     if name in desktop.uncertain or time.monotonic() >= deadline:
                         return _result(False, "游戏启动仍待核实，请到电脑端检查", desktop, verified)
-                    if name in desktop.running and _main_window(name, desktop.running[name]):
+                    if name in desktop.running and (hwnd := _main_window(name, desktop.running[name])):
+                        if launched:
+                            welcome.windows[name] = (desktop.running[name], hwnd)
                         break
                     time.sleep(0.5)
 
@@ -517,8 +588,11 @@ def start_games(*, start_guard=nullcontext):
                 process = desktop.running.get(name)
                 if process is None or name in desktop.uncertain:
                     confirmed.pop(name, None)
-                elif confirmed.get(name) != process and _main_window(name, process) and _visually_ready(name):
-                    confirmed[name] = process
+                elif confirmed.get(name) != process and (hwnd := _main_window(name, process)):
+                    if _visually_ready(name):
+                        confirmed[name] = process
+                    elif time.monotonic() < deadline:
+                        welcome.advance(name, process, hwnd, desktop, start_guard)
             verified = {name: confirmed.get(name) is not None and confirmed[name] == desktop.running.get(name)
                         for name in _GAMES}
             if all(verified.values()):

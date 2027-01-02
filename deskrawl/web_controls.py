@@ -443,7 +443,9 @@ def _start_games(steam) -> dict:
             raise _Rejected("有游戏已退出，请重新核对后启动")
         with _locked_controls() as controls:
             controls.group_drained()
-            yield
+            # A paused scheduler still owns the input mutex. In that case
+            # launch and observe only, never create a second input owner.
+            yield None if controls.live else controls.settings["settings"]
 
     started = steam.start_games(start_guard=start_guard)
     try:

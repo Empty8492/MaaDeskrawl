@@ -217,6 +217,10 @@ class Lease:
         if len(matches) != 1:
             return
         point, = matches
+        self._focus_at_visible_point(dev, source, target, reason, point)
+
+    def _focus_at_visible_point(self, dev, source, target, reason, point):
+        previous = source[0]
         geometry = dev.origin, dev.size
         if not all(0 <= i < limit for i, limit in zip(point, dev.size)):
             return
@@ -249,7 +253,7 @@ class Lease:
             if not confirmed:
                 self._restore_probe_cursor(dev, source, target, original, landing)
 
-    def take(self,dev):
+    def take(self,dev, *, title_point=None):
         if not self.start_hwnd:
             raise Blocked('未取得键鼠使用权')
         previous = self.owner.hwnd if self.owner else self.start_hwnd
@@ -285,6 +289,10 @@ class Lease:
                 self._check_switch(dev, previous, previous_pid)
                 if not dev.front() and game == 'TaskBarHero':
                     self._retry_tbh_focus(dev, source, target, reason)
+                elif not dev.front() and game == 'Deskrawl' and title_point is not None:
+                    # A transparent Unity launcher can ignore foreground requests
+                    # until its verified, opaque Start button is under the pointer.
+                    self._focus_at_visible_point(dev, source, target, reason, title_point)
             if not dev.front():
                 if dialog:
                     self.denied_dialog = (token, time.monotonic() + 120)
