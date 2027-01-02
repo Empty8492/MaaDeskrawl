@@ -12,8 +12,8 @@
 .game:has(.game-hit:focus-visible) {
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
   box-shadow:
-    0 9px 26px #123d4612,
-    0 2px 6px #10273309;
+    0 9px 26px #19356b12,
+    0 2px 6px #10224a09;
 }
 .game-hit {
   position: absolute;
@@ -35,7 +35,7 @@
   place-items: center;
   position: relative;
   isolation: isolate;
-  background: #19171a;
+  background: #172236;
 }
 .landscape.official-banner::before {
   content: '';
@@ -230,9 +230,6 @@
   display: grid;
   gap: var(--gutter);
   --game-accent: var(--accent);
-}
-.game-hub.tbh {
-  --game-accent: var(--mint);
 }
 .hub-toolbar {
   justify-content: space-between;

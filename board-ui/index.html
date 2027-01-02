@@ -7,15 +7,15 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; object-src 'none'; form-action 'none';"/>
     <script>
       const savedAppearance = new URLSearchParams(location.hash.slice(1)).get('appearance')
-      const appearance = savedAppearance === 'light' || savedAppearance === 'dark' ? savedAppearance : 'system'
+      const appearance = savedAppearance === 'dark' || savedAppearance === 'system' ? savedAppearance : 'light'
       const look = appearance === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : appearance
       document.documentElement.dataset.appearance = appearance
       document.documentElement.dataset.look = look
       document.documentElement.style.colorScheme = look
     </script>
     <style>
-      :root { --startup-base: #f3f5f6; --startup-text: #182327; }
-      :root[data-look='dark'] { --startup-base: #111618; --startup-text: #f2f6f6; }
+      :root { --startup-base: #f2f5fa; --startup-text: #17253a; }
+      :root[data-look='dark'] { --startup-base: #111a29; --startup-text: #f3f7ff; }
       body { margin: 0; background: var(--base, var(--startup-base)); color: var(--body, var(--startup-text)); }
     </style>
     <title>挂机助手</title>

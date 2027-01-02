@@ -59,8 +59,8 @@ export function Logo() {
     <svg className="logo" aria-hidden="true" viewBox="0 0 40 40">
       <defs>
         <linearGradient id="vault-shell" x1="0" y1="0" x2=".8" y2="1">
-          <stop stopColor="#319f99" />
-          <stop offset="1" stopColor="#075657" />
+          <stop stopColor="#5b8af2" />
+          <stop offset="1" stopColor="var(--action)" />
         </linearGradient>
         <linearGradient id="vault-metal" x1=".5" y1="0" x2=".5" y2="1">
           <stop stopColor="#fff0ae" />
@@ -70,7 +70,7 @@ export function Logo() {
       </defs>
       <rect x="1" y="1" width="38" height="38" rx="11" fill="url(#vault-shell)" />
       <path d="M5 18v-4a9 9 0 0 1 9-9h10" fill="none" stroke="#fff" strokeOpacity=".16" strokeLinecap="round" />
-      <rect x="7" y="13" width="26" height="19" rx="4" fill="#133d3d" opacity=".44" />
+      <rect x="7" y="13" width="26" height="19" rx="4" fill="#142d62" opacity=".44" />
       <path
         fill="url(#vault-metal)"
         d="M8 18v-2a6 6 0 0 1 6-6h12a6 6 0 0 1 6 6v2zm0 2h24v7a3 3 0 0 1-3 3H11a3 3 0 0 1-3-3z"

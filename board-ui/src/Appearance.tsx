@@ -17,7 +17,7 @@ function subscribe(listener: () => void) {
 
 export function initialAppearance(): Appearance {
   const mode = document.documentElement.dataset.appearance
-  return mode === 'light' || mode === 'dark' ? mode : 'system'
+  return mode === 'dark' || mode === 'system' ? mode : 'light'
 }
 
 export function useLook(appearance: Appearance) {

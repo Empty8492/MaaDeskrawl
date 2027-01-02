@@ -259,7 +259,7 @@ def _appearance_background(appearance):
                 dark = winreg.QueryValueEx(settings, 'AppsUseLightTheme')[0] == 0
         except (ImportError, OSError):
             pass
-    return '#18181b' if dark else '#f5f5f7'
+    return '#111a29' if dark else '#f2f5fa'
 
 
 def open_board(*, readonly=False, hidden=False, on_start=None):
@@ -268,7 +268,7 @@ def open_board(*, readonly=False, hidden=False, on_start=None):
     # WebView2 NavigateToString also counts URI encoding overhead. The built
     # file is self-contained and a file URI requires no loopback listener.
     api=BoardAPI(BASE/'runtime',readonly=readonly)
-    appearance = api.preferences().get('appearance', 'system')
+    appearance = api.preferences().get('appearance', 'light')
     url = f'{UI.resolve().as_uri()}#appearance={appearance}'
     title='挂机助手'
     window=webview.create_window(title,url=url,js_api=api,width=1320,height=872,

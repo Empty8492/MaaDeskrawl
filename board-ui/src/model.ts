@@ -27,7 +27,7 @@ export const defaults: Prefs = {
   compact: false,
   collapsed: false,
   interval: 2,
-  appearance: 'system',
+  appearance: 'light',
 }
 export const pages: Record<Page, string> = {
   home: '双游戏总览',

@@ -32,7 +32,6 @@ class BoardAppearanceTest(unittest.TestCase):
         page.parent.mkdir(parents=True)
         page.touch()
         api = BoardAPI(self.directory / 'runtime')
-        api.save_preferences({'appearance': 'dark'})
         webview = MagicMock()
         with (
             patch('deskrawl.desktop_board.BASE', self.directory),
@@ -40,18 +39,24 @@ class BoardAppearanceTest(unittest.TestCase):
             patch.dict('sys.modules', {'webview': webview}),
         ):
             open_board(readonly=True, hidden=True)
+            default = webview.create_window.call_args.kwargs
+            self.assertEqual(default['url'], f'{page.as_uri()}#appearance=light')
+            self.assertEqual(default['background_color'], '#f2f5fa')
+            self.assertEqual(default['js_api'].preferences(), {})
+            api.save_preferences({'appearance': 'dark'})
+            open_board(readonly=True, hidden=True)
         kwargs = webview.create_window.call_args.kwargs
         self.assertEqual(kwargs['url'], f'{page.as_uri()}#appearance=dark')
-        self.assertEqual(kwargs['background_color'], '#18181b')
+        self.assertEqual(kwargs['background_color'], '#111a29')
         self.assertEqual(kwargs['js_api'].preferences(), {'appearance': 'dark'})
 
     def test_system_background_reads_windows_apps_appearance(self):
         registry = MagicMock()
         with patch.dict('sys.modules', {'winreg': registry}):
             registry.QueryValueEx.return_value = (0, 4)
-            self.assertEqual(_appearance_background('system'), '#18181b')
+            self.assertEqual(_appearance_background('system'), '#111a29')
             registry.QueryValueEx.return_value = (1, 4)
-            self.assertEqual(_appearance_background('system'), '#f5f5f7')
+            self.assertEqual(_appearance_background('system'), '#f2f5fa')
         self.assertEqual(registry.QueryValueEx.call_args.args[1], 'AppsUseLightTheme')
 
 
