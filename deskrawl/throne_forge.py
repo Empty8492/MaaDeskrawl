@@ -13,6 +13,8 @@ _FILL = (250, 452)
 _COMBINE = (460, 548)
 _SMITH = (62, 705)
 _SLOTS = tuple((x, y) for y in (97, 167, 237) for x in (254, 324, 394))
+_MATERIAL_LEVELS = ("1", "10", "20", "30")
+_RESULT_LEVELS = tuple(str(level) for level in range(1, 31))
 _ODDS = {
     "普通": ("优秀", "95%", "稀有", "5%"),
     "优秀": ("稀有", "96%", "史诗", "4%"),
@@ -96,20 +98,41 @@ def _clear_corners(cell, quality):
     corners = ((cell[6:14, 5:12], .55), (cell[6:11, 57:61], .30), (cell[50:59, 4:9], .25))
     if any(_background(corner, quality).mean() < coverage for corner, coverage in corners):
         return False
-    for corner in (cell[5:19, 5:20], cell[5:19, 45:60], cell[43:60, 5:20]):
+    for bottom_left, corner in ((False, cell[5:19, 5:20]), (False, cell[5:19, 45:60]),
+                                (True, cell[43:60, 5:20])):
         b, g, r = np.moveaxis(corner.astype(np.int16), -1, 0)
         red = (r >= 145) & (r - g >= 70) & (r - b >= 66)
         green = (g >= 135) & (g - r >= 39) & (g - b >= 43)
-        if np.count_nonzero(red | green) >= 7:
+        if np.count_nonzero(red | green) >= 7 and (
+            not bottom_left or green.any() or not _sword_grip(cell, red, g - b)
+        ):
             return False
     # A lock in the far top right will usually be amber or a dark badge.
     b, g, r = np.moveaxis(cell[5:17, 51:61].astype(np.int16), -1, 0)
     return np.count_nonzero((r >= 143) & (r - b >= 74) & (g - b >= 37)) < 7
 
 
+def _sword_grip(cell, red, green_minus_blue):
+    # The sword's orange grip enters the lower-left check from the blade.
+    # It is the only accepted colored cluster there, and must lead to the
+    # diagonal run of pale steel across the artwork.
+    x, y, w, h = cv2.boundingRect(red.astype(np.uint8))
+    if (not (6 <= x <= 9 and y <= 2 and 6 <= w <= 10 and 7 <= h <= 12)
+            or not 15 <= np.count_nonzero(red) <= 55 or np.any(green_minus_blue[red] < 32)):
+        return False
+    blade = (cell[7:15, 46:56], cell[17:25, 36:46], cell[28:36, 25:35], cell[33:41, 19:29])
+    return all(((band.min(axis=2) >= 125) & (np.ptp(band, axis=2) <= 36)).mean() >= .32 for band in blade)
+
+
 def _badge(cell):
     size = len(cell)
     gray = cv2.cvtColor(cell[size - 16:size, size - 24:size], cv2.COLOR_BGR2GRAY)
+    # A lone right-aligned digit needs a narrower crop. Include the preceding
+    # digit positions in the ink check before trimming, so 11 cannot become 1.
+    ink = (cell[size - 13:size - 1, size - 28:size].min(axis=2) > 155).astype(np.uint8)
+    left, _, width, height = cv2.boundingRect(ink)
+    if left >= 17 and 4 <= width <= 10 and 7 <= height <= 12:
+        gray = gray[3:, -11:]
     return cv2.resize(gray, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
 
 
@@ -143,6 +166,19 @@ def _question(cell, quality):
     (x, y, w, h, _), (dot_x, dot_y, dot_w, dot_h, _) = glyphs
     return (29 <= x <= 36 and 23 <= y <= 30 and 12 <= w <= 20 and 17 <= h <= 25
             and 33 <= dot_x <= 40 and 47 <= dot_y <= 53 and 5 <= dot_w <= 10 and 5 <= dot_h <= 10)
+
+
+def _preview_level_box(image):
+    # The info icon moves with the label. Use its left edge so a longer level
+    # range cannot lose its final digit in a crop sized for the expected level.
+    left = 355
+    light = (image[405:428, left:419].min(axis=2) > 172).astype(np.uint8)
+    stats = cv2.connectedComponentsWithStats(light)[2][1:]
+    icons = [x for x, y, w, h, area in stats if 12 <= w <= 18 and 11 <= h <= 17
+             and 3 <= y <= 7 and area >= w * h * .65]
+    if len(icons) != 1:
+        return None
+    return 296, 407, left + int(icons[0]) - 2, 426
 
 
 def read_forge(frame, reader) -> Panel | None:
@@ -184,9 +220,12 @@ def _read_empty(image, gray, reader, output, panel):
         return
     if not _empty_slot(output):
         quality = next((quality for quality in ("优秀", "稀有", "史诗") if _rim(output, quality)), None)
-        if quality is None or _question(output, quality) or _ocr(reader, [_badge(output)], .95) != ("10",):
+        if quality is None or _question(output, quality):
             return
-        panel.data.update(result_quality=quality, result_level=10)
+        level, = _ocr(reader, [_badge(output)], .95)
+        if level not in _RESULT_LEVELS:
+            return
+        panel.data.update(result_quality=quality, result_level=int(level))
     panel.page = "empty"
     panel.buttons["fill"] = _FILL
 
@@ -203,17 +242,25 @@ def _read_preview(image, gray, reader, cells, output, panel):
             or _cover(image[525:568, 265:334], (22, 26, 35), (38, 44, 55)) < .96
             or _cover(image[525:570, 410:429], (30, 37, 140), (91, 105, 201)) < .90):
         return
-    labels = _text(reader, gray, ((432, 533, 492, 565), (315, 407, 373, 426),
-                                  (222, 526, 264, 546), (333, 526, 379, 546),
-                                  (222, 551, 264, 569), (340, 551, 379, 569)))
-    if labels != ("合成", "装等10", *_ODDS[quality]):
+    level_box = _preview_level_box(image)
+    if level_box is None:
         return
-    if _ocr(reader, [_badge(cell) for cell in cells], .95) != ("10",) * len(cells):
+    badges = _ocr(reader, [_badge(cell) for cell in cells], .95)
+    if len(badges) != len(cells) or any(level not in _MATERIAL_LEVELS for level in badges):
+        return
+    levels = [int(level) for level in badges]
+    low, high = min(levels), max(levels)
+    expected = f"装等{low}" if low == high else f"装等{low}~{high}"
+    combine, level, *odds = _text(reader, gray, ((432, 533, 492, 565), level_box,
+                                                (222, 526, 264, 546), (333, 526, 379, 546),
+                                                (222, 551, 264, 569), (340, 551, 379, 569)))
+    if combine != "合成" or level.replace("〜", "~") != expected or tuple(odds) != _ODDS[quality]:
         return
 
     panel.page = "ready"
     panel.buttons["combine"] = _COMBINE
-    panel.data.update(quality=quality, item_level=10, signature=[_signature(cell) for cell in cells])
+    panel.data.update(quality=quality, item_level=low if low == high else None, levels=levels,
+                      signature=[_signature(cell) for cell in cells])
 
 
 def smith_icon(frame) -> tuple[int, int] | None:

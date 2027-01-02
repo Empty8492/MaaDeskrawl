@@ -9,7 +9,7 @@ from .device import Blocked, save
 
 _OUTPUTS = {"普通": ("优秀", "稀有"), "优秀": ("稀有", "史诗")}
 _BAG = ("bag_used", "capacity")
-_PREVIEW = ("quality", "item_level", "signature")
+_PREVIEW = ("quality", "levels", "signature")
 
 
 def _occupancy(panel):
@@ -52,7 +52,9 @@ def _eligible(panel):
     if not panel or panel.kind!="forge" or panel.page!="ready" or "combine" not in panel.buttons:
         return False
     d=panel.data
-    return (d.get("quality") in _OUTPUTS and d.get("item_level")==10
+    levels=d.get("levels")
+    return (d.get("quality") in _OUTPUTS and isinstance(levels,list) and len(levels)==9
+            and all(type(n) is int and n in (1,10,20,30) for n in levels)
             and isinstance(d.get("signature"),list) and len(d["signature"])==9
             and all(d["signature"]))
 
@@ -90,7 +92,7 @@ def sort_equipment(job):
     except Blocked:
         if job.dev.guard.interrupted:
             raise
-        w.emit("整理跳过","未核实九件同品质普通或优秀的 10 级装备，未提交合成")
+        w.emit("整理跳过","未核实九件同品质普通或优秀的低阶装备，未提交合成")
         return
     if not _eligible(preview):
         raise Blocked("本批不符合低品质装备合成条件")
@@ -99,14 +101,16 @@ def sort_equipment(job):
     save(folder/"preview.png",job.last_frame)
     _read_inventory(job,h,bag,"before",folder)
     quality=preview.data["quality"]
-    before=dict(bag_used=used,capacity=size,quality=quality,item_level=10,
+    levels=preview.data["levels"]
+    before=dict(bag_used=used,capacity=size,quality=quality,levels=levels,
                 signature=preview.data["signature"],count=9,evidence=evidence)
     job._click(preview,"combine",fields=_PREVIEW,
                intent=("装备合成",quality+"装备 9 合 1",before,0))
     # Never repeat the submit while waiting for the animation or receipts.
     def completed(q):
         return (q.page=="empty" and q.data.get("result_quality") in _OUTPUTS[quality]
-                and q.data.get("result_level")==10)
+                and type(q.data.get("result_level")) is int
+                and min(levels)<=q.data["result_level"]<=max(levels))
     result=job._read(smith,"forge",until=time.monotonic()+22,test=completed,
                      stable=("result_quality","result_level"))
     if not completed(result):
@@ -114,11 +118,15 @@ def sort_equipment(job):
     save(folder/"result.png",job.last_frame)
     final=_read_inventory(job,h,(used-8,size),"after",folder)
     output=result.data["result_quality"]
-    after=dict(bag_used=used-8,capacity=size,quality=output,item_level=10,count=1,
+    level=result.data["result_level"]
+    after=dict(bag_used=used-8,capacity=size,quality=output,item_level=level,count=1,
                freed=8,evidence=evidence)
-    loot=[dict(name="装备",quality=q,item_level=10,kind=k,count=n,unit="件",evidence=evidence)
-          for q,k,n in ((quality,"合成消耗",9),(output,"合成产物",1))]
-    job._confirm(after,f"{quality}装备 9 件合成{output}装备 1 件，装备包 {used} → {used-8} 格",loot=loot)
+    loot=[dict(name="装备",quality=quality,item_level=n,kind="合成消耗",
+               count=levels.count(n),unit="件",evidence=evidence) for n in sorted(set(levels))]
+    loot.append(dict(name="装备",quality=output,item_level=level,kind="合成产物",count=1,
+                     unit="件",evidence=evidence))
+    grades="、".join(f"{n} 级×{levels.count(n)}" for n in sorted(set(levels)))
+    job._confirm(after,f"{quality}装备 9 件（{grades}）合成{output} {level} 级装备 1 件，装备包 {used} → {used-8} 格",loot=loot)
     w.accept(final)
     if size-used+8<=w.cfg["throne_free"]:
         w._due["整理"]=time.time()+30

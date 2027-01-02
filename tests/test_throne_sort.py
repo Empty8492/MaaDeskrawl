@@ -37,7 +37,7 @@ class EquipmentTest(TestCase):
         self.bag = Panel("items","equipment",1,dict(bag_used=180,capacity=180),{"smith":(62,705)})
         self.after = Panel("items","equipment",1,dict(bag_used=172,capacity=180),{})
         self.empty = Panel("forge","empty",1,{},{"fill":(250,452)})
-        self.ready = Panel("forge","ready",1,dict(quality="普通",item_level=10,
+        self.ready = Panel("forge","ready",1,dict(quality="普通",item_level=10,levels=[10]*9,
                             signature=list("abcdefghi")),{"combine":(460,548)})
         self.result = Panel("forge","empty",1,dict(result_quality="优秀",result_level=10),{})
         self.frames = [self.bag,self.empty,self.ready,self.result]
@@ -119,7 +119,7 @@ class EquipmentTest(TestCase):
     def test_unverified_inputs(self):
         from deskrawl.throne_sort import _eligible
         self.assertTrue(_eligible(self.ready))
-        for change in (dict(quality="稀有"),dict(quality="史诗"),dict(item_level=110),
+        for change in (dict(quality="稀有"),dict(quality="史诗"),dict(levels=[110]*9),dict(levels=[1]*8),
                        dict(signature=["a"]*8),dict(signature=["a"]*8+[""])):
             preview = Panel("forge","ready",1,{**self.ready.data,**change},self.ready.buttons)
             self.assertFalse(_eligible(preview))
@@ -127,6 +127,15 @@ class EquipmentTest(TestCase):
         self.job.perform("整理")
         self.assertEqual(len(self.clicks),2)
         self.assertFalse(self.w.ledger.pending_action())
+
+    def test_mixed_levels_preserve_each_count(self):
+        self.ready.data.update(levels=[30,20,20,20,20,20,20,10,1],item_level=None)
+        self.result.data.update(result_level=20)
+        self.job.perform("整理")
+        rows=snapshot(self.root)["loot"]
+        self.assertEqual({row["item_level"]:row["count"] for row in rows if row["kind"]=="合成消耗"},
+                         {1:1,10:1,20:6,30:1})
+        self.assertEqual([row["item_level"] for row in rows if row["kind"]=="合成产物"],[20])
 
     def test_fresh_bag_overrides_previous_full(self):
         self.w.state.update(bag_used=180,capacity=180)

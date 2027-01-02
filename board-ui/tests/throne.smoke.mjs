@@ -76,7 +76,6 @@ try {
             id: 2,
             when,
             name: '普通装备',
-            item_level: 10,
             count: 9,
             kind: '合成消耗',
             quality: '普通',
@@ -108,7 +107,7 @@ try {
             when,
             operation: '装备合成',
             outcome: 'confirmed',
-            detail: '合成 1 件，腾出 8 格',
+            detail: '普通材料装等 1、10、20、30 · 合成 1 件，腾出 8 格',
             cost: 0,
           },
           { id: 'a', when, operation: '核账', outcome: 'confirmed' },
@@ -239,11 +238,15 @@ try {
   assert.equal(await goods.getByRole('row').count(), 2)
   assert.equal(await goods.getByText('价格').count(), 0)
   const forged = page.getByRole('region', { name: '装备合成明细' })
-  await forged.getByRole('row').filter({ hasText: '合成消耗' }).getByText('9', { exact: true }).waitFor()
-  await forged.getByRole('row').filter({ hasText: '合成产物' }).getByText('1', { exact: true }).waitFor()
+  const consumed = forged.getByRole('row').filter({ hasText: '合成消耗' })
+  const produced = forged.getByRole('row').filter({ hasText: '合成产物' })
+  await consumed.getByText('9', { exact: true }).waitFor()
+  await produced.getByText('1', { exact: true }).waitFor()
+  assert.equal(await consumed.getByRole('cell').nth(3).textContent(), '待核')
+  assert.equal(await produced.getByRole('cell').nth(3).textContent(), '10')
   assert.equal(await forged.getByRole('row').count(), 3)
   const actions = page.getByRole('region', { name: '托管回执' })
-  await actions.getByText('合成 1 件，腾出 8 格', { exact: true }).waitFor()
+  await actions.getByText('普通材料装等 1、10、20、30 · 合成 1 件，腾出 8 格', { exact: true }).waitFor()
   assert.deepEqual(
     (await new AxeBuilder({ page }).include('.throne-hub').analyze()).violations.map(
       (violation) => violation.id,
@@ -277,8 +280,10 @@ try {
   const audit = page.getByRole('switch', { name: '定期核账' })
   const eggs = page.getByRole('switch', { name: '自动破壳与补窝' })
   const forge = page.getByRole('switch', { name: '低品质装备自动合成' })
+  const mixedLevels = /装等 1、10、20、30 可以混装/
   assert.equal(await audit.getAttribute('aria-checked'), 'false')
   assert.equal(await forge.getAttribute('aria-checked'), 'false')
+  await page.getByText(mixedLevels).waitFor()
   assert.equal(await page.getByLabel('背包余量阈值').inputValue(), '10')
   await audit.click()
   await forge.click()
@@ -301,6 +306,7 @@ try {
   await button('切换模式').click()
   const consent = page.getByRole('dialog')
   await consent.getByText(/装备背包剩 10 格或更少时核验合成/).waitFor()
+  await consent.getByText(mixedLevels).waitFor()
   await consent.getByRole('button', { name: '取消', exact: true }).click()
 
   await button('总览').click()

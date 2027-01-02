@@ -254,7 +254,7 @@ export const automationDefaults: AutomationSettings = {
   throne_skill_allow: [],
 }
 export const throneForgeDetail =
-  '每次合成 9 件同品质的普通或优秀闲置装备，装等均为 10，且均须未锁定、不可交易。'
+  '每次合成 9 件同品质的普通或优秀闲置装备。装等 1、10、20、30 可以混装，每件须未锁定、不可交易。'
 export const deskrawlAutoChestDetail =
   '灰 4 和裂隙 50 只开本趟新增的普通、银色、黄金（金色）免费宝箱。只标最少件数时跳过。关闭后仍拾取并原样存仓。神话宝箱始终原样入库。'
 const tbhCorrodeThenStore = '按游戏筛选批量腐蚀全背包中符合条件的物品，再按原流程入库。'
