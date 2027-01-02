@@ -189,14 +189,17 @@ def _is_inferno(frame: np.ndarray, offset: Point, color: np.ndarray | None = Non
             # the lit center of the selected skull, independent of the coast.
             patch, ref = patch[6:18, 12:33], ref[6:18, 12:33]
         difference = abs(patch.mean()-ref.mean())
-        if difference > 13:
-            # Open water darkens the translucent label. Only allow the
-            # darker variant at its registered position with both glyphs.
-            if (name != "inferno_label" or patch.mean() >= ref.mean()
-                    or difference > 18 or not _inferno_label_strokes(patch, ref)):
+        if difference > 13 or not .75 * ref.std() <= patch.std() <= 1.25 * ref.std():
+            # The moving terrain varies from dark sea to bright lava.
+            # Require the selected skull plus both glyphs, local contrast
+            # and the registered shapes before accepting either background.
+            if (name != "inferno_label" or difference > 29
+                    or not .70 * ref.std() <= patch.std() <= 1.25 * ref.std()
+                    or not _inferno_label_strokes(patch, ref)):
                 return False
-        if not .75 * ref.std() <= patch.std() <= 1.25 * ref.std():
-            return False
+            a, b = (cv2.GaussianBlur(im, (0, 0), 1.2) for im in (patch, ref))
+            return bool(cv2.matchTemplate(patch, ref, cv2.TM_CCOEFF_NORMED)[0, 0] >= .81
+                        and cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0] >= .96)
         if cv2.matchTemplate(patch, ref, cv2.TM_CCOEFF_NORMED)[0, 0] >= raw:
             a, b = (cv2.GaussianBlur(im, (0, 0), 1.2) for im in (patch, ref))
             if cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0] >= smooth:

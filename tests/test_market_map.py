@@ -91,6 +91,18 @@ class MarketMapTest(unittest.TestCase):
             with self.subTest():
                 self.assertIsNone(mapnav.analyze(frame)["pan"])
 
+    def test_lava_background_does_not_replace_the_inferno_glyphs(self):
+        from unittest.mock import patch
+        gray = cv2.cvtColor(_world_map(()), cv2.COLOR_BGR2GRAY)
+        label = gray[114:130,147:177]
+        ref = label.copy()
+        label[ref < 155] = np.minimum(ref[ref < 155].astype(int) + 33, 154)
+        self.assertTrue(18 < label.mean() - ref.mean() <= 29)
+        with patch.object(mapnav, "_near", return_value=None):
+            self.assertTrue(mapnav._is_inferno(gray, _SHELL))
+            label[:, :15] = 125
+            self.assertFalse(mapnav._is_inferno(gray, _SHELL))
+
     def test_dark_sea_under_the_label_requires_both_strokes_and_the_selected_skull(self):
         from unittest.mock import patch
         gray = cv2.cvtColor(_world_map(()), cv2.COLOR_BGR2GRAY)
