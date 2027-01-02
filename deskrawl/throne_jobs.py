@@ -194,12 +194,19 @@ class Jobs:
         h, kind = self.created[-1]
         def verify(frame):
             f = self._sample(h,frame,kind,closing=button=="close")
-            if button in ("smith","fill","combine") and set(self.dev.refresh())!={k for k,_ in self.created}:
+            if button in ("smith","fill","combine","register","hatch0","hatch1","hatch2") and set(self.dev.refresh())!={k for k,_ in self.created}:
                 return False
             return (f is not None and f.page==p.page and button in f.buttons
                     and f.point(button)==p.point(button)
                     and all(_observed(f.data,k)==_observed(p.data,k) for k in fields))
         def begin():
+            if button == "register":
+                action = self.w.ledger.pending_action()
+                if (not self.receipt or not action or action["id"] != self.receipt
+                        or action["target"] not in ("1","2","3")
+                        or not self.w.ledger.reserve_registration(self.receipt, int(action["target"]), p.data)):
+                    raise Blocked("图鉴收录已有记录或与本次破壳不符，未重发")
+                return
             if not intent:
                 return
             op, target, before, cost = intent
@@ -207,7 +214,7 @@ class Jobs:
             self.receipt = self.w.ledger.begin_action(op,before,target,cost,daily_limit=limit)
             if not self.receipt:
                 raise Blocked("已有待核操作或已达每日预算")
-        self.dev.click(h,p.point(button),verify,on_send=begin if intent else None)
+        self.dev.click(h,p.point(button),verify,on_send=begin if intent or button=="register" else None)
         time.sleep(.32)
 
     def _confirm(self, after, message, *, loot=()):
@@ -321,6 +328,9 @@ class Jobs:
         self.dev.click(self.root,point,entry_visible)
         h = self._new("pets")
         p = self._read(h,"pets")
+        if p.page == "result":
+            self.created.clear()
+            raise Blocked("育蛋棚已有其他破壳结果，保留现场")
         if p.page!="nursery" and "nursery" in p.buttons:
             self._click(p,"nursery")
         p = self._nursery(h)
@@ -334,12 +344,11 @@ class Jobs:
                                 stable=("pet","quality","new"))
             self._click(result,"register",fields=("pet","quality","new"))
             end = self._nursery(h,lambda data:data["nests"][index]=="空窝")
-            if end.data["nests"][index]!="空窝":
+            row = self.w.ledger.confirm_registration(self.receipt, end.data)
+            if not row or row["outcome"] != "confirmed":
                 raise Blocked("尚未确认指定蛋窝清空")
-            pet = result.data
-            self._confirm(dict(**pet,nest=index+1,empty=True),"已收录"+pet["quality"]+"宠物「"+pet["pet"]+"」",
-                          loot=[dict(name=pet["pet"],quality=pet["quality"],kind="孵化",
-                                     new=pet.get("new"),count=1,unit="只")])
+            self.receipt = None
+            self.w.emit(row["operation"],row["detail"],operation_id=row["id"])
             p = end
         if "refill" in p.buttons:
             before = p.data

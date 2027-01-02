@@ -59,6 +59,33 @@ def _pet_name_box(a):
     return (int(350+x-5),99,int(350+end+9),129)
 
 
+def _pet_name(a, reader):
+    """Require matching complete glyphs, never pick the best of conflicting names."""
+    box = _pet_name_box(a)
+    if box is None:
+        return ""
+    left, top, right, bottom = box
+    line = a[top:bottom,left:right]
+    gray = cv2.cvtColor(line, cv2.COLOR_BGR2GRAY)
+    # The glow on epic names can make the original crop fall just below
+    # threshold. Keep the full characters and never include the chapter line.
+    padded = cv2.cvtColor(a[top:bottom+1,max(350,left-4):right], cv2.COLOR_BGR2GRAY)
+    ink = np.where(line.min(axis=2)>185,0,255).astype(np.uint8)
+    readings = [(norm(t),score) for t,score in reader._ocr([gray,padded,ink])]
+    name, score = readings[0]
+    if score < .88 or not re.fullmatch(r"[\u4e00-\u9fff]{2,10}",name):
+        return ""
+    # The font occupies about 20 px per character at the registered scale.
+    # A confident reading missing an entire character must not win a vote.
+    if abs((right-left-13) - 20*len(name)) > 10:
+        return ""
+    if any(t != name and confidence >= .90 for t,confidence in readings[1:]):
+        return ""
+    if score >= .94:
+        return name
+    return name if all(t == name and confidence >= .94 for t,confidence in readings[1:]) else ""
+
+
 def _active_rows(a):
     # The first icon has a gold index, the other three have cream indices
     # with dark digits. Bench heroes and unlock prompts have no such badges.
@@ -264,10 +291,9 @@ class Panels:
             p.buttons["nursery"] = (52,17)
         if title != "育蛋棚":
             return True
-        result, store = self.read(a,[(354,57,630,93),(571,571,728,605)])
+        store = self.one(a,(571,571,728,605),.94)
         if store == "收入图鉴":
-            box = _pet_name_box(a)
-            pet = self.read(a,[box],.94)[0] if box else ""
+            pet = _pet_name(a,self.reader)
             quality, fresh = self.read(a,[(358,64,404,94),(404,65,498,94)],.75)
             p.page = "result"
             if (re.fullmatch(r"[\u4e00-\u9fff]{2,10}",pet) and

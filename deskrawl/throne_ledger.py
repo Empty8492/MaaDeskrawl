@@ -938,6 +938,52 @@ class Ledger:
             )
         return ident
 
+    def reserve_registration(self, ident, nest, pet):
+        """Commit the separate collection click once, under the original hatch ID."""
+        name, quality = pet.get("pet"), pet.get("quality")
+        if (type(nest) is not int or not 1 <= nest <= 3
+                or not isinstance(name, str) or not re.fullmatch(r"[\u4e00-\u9fff]{2,10}", name)
+                or quality not in ("普通", "优秀", "稀有", "史诗", "传奇", "神话")):
+            return False
+        with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            action = _pending(self._db)
+            if (not action or action["id"] != ident or action["session"] != self.session
+                    or action["operation"] != "破壳" or action["target"] != str(nest)
+                    or action["after"] is not None):
+                return False
+            nests = action["before"].get("nests")
+            if not isinstance(nests, list) or len(nests) != 3 or nests[nest - 1] != "可破壳":
+                return False
+            evidence = dict(phase="register_started", nest=nest, pet=name, quality=quality)
+            if type(pet.get("new")) is bool:
+                evidence["new"] = pet["new"]
+            return self._db.execute(
+                """UPDATE actions SET after=?, detail=?, updated=? WHERE id=?
+                   AND after IS NULL AND outcome IN ('pending','review')""",
+                (_json(evidence), "已核实破壳，图鉴收录待核实，禁止重发", _stamp(), ident),
+            ).rowcount == 1
+
+    def confirm_registration(self, ident, nursery):
+        """No input. Settle only the registered pet and its original, now-empty slot."""
+        action = self.pending_action()
+        if not action or action["id"] != ident or action["session"] != self.session or action["operation"] != "破壳":
+            return None
+        proof = action["after"] or {}
+        nest = proof.get("nest")
+        nests = nursery.get("nests")
+        if (proof.get("phase") != "register_started" or type(nest) is not int
+                or not 1 <= nest <= 3 or str(nest) != action["target"]
+                or not isinstance(nests, list) or len(nests) != 3
+                or "待核" in nests or nests[nest - 1] != "空窝"):
+            return None
+        name, quality = proof["pet"], proof["quality"]
+        return self.finish_action(
+            ident, dict(proof, phase="registered", empty=True, nests=nests),
+            detail=f"已收录{quality}宠物「{name}」",
+            loot=[dict(name=name, quality=quality, kind="孵化", new=proof.get("new"), count=1, unit="只")],
+        )
+
     def finish_action(self, ident, after, outcome="confirmed", detail="", *, loot=(), observed_at=None):
         """Finalize from visual evidence, or mark an ambiguous postcondition for review."""
         if outcome not in {"confirmed", "review", "cancelled"}:
@@ -952,6 +998,11 @@ class Ledger:
             action = _read_action(self._db.execute("SELECT * FROM actions WHERE id=?", (ident,)).fetchone())
             if action is None or action["outcome"] not in _PENDING:
                 return action
+            if outcome == "review" and (action["after"] or {}).get("phase") == "register_started":
+                # A timeout during the final focus check or after the click
+                # cannot erase the durable fence or authorize another click.
+                after = action["after"]
+                detail = "破壳已核实，图鉴收录结果待核对，禁止重发"
             if outcome != "review" and not _newer(when, action["when"]):
                 raise ValueError("操作结果采集早于意图登记")
             updated = max((action["updated"], when), key=_date_time)

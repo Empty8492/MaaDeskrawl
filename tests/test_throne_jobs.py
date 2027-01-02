@@ -203,6 +203,37 @@ class JobsTest(TestCase):
         self.assertTrue(self.w._pending())
         self.assertFalse(self.w.priority())
 
+    @patch("deskrawl.throne_panels.pet_icon",return_value=(620,39))
+    def test_failed_empty_nest_read_keeps_the_registration_fence(self, _icon):
+        self.job.created=[(9,"pets")]
+        start=self.nest("可破壳",0,{"hatch0":(138,411)})
+        result=Panel("pets","result",1,dict(pet="测试精灵",quality="史诗",new=True),
+                     {"register":(650,591)})
+        self.job._read=Mock(side_effect=[start,start,result,Blocked("等待空窝")])
+        with self.assertRaises(Blocked):
+            self.job.perform("育蛋")
+        self.assertEqual(self.calls,[(620,39),(138,411),(650,591)])
+        pending=self.w.ledger.pending_action()
+        self.assertEqual(pending["outcome"],"review")
+        self.assertEqual(pending["after"]["phase"],"register_started")
+        self.assertEqual(snapshot(self.root)["loot"],[])
+        with self.assertRaises(Blocked):
+            self.job._click(result,"register")
+        self.assertEqual(len(self.calls),3)
+        self.assertTrue(self.w._pending())
+
+    @patch("deskrawl.throne_panels.pet_icon",return_value=(620,39))
+    def test_existing_pet_result_not_treated_as_a_new_egg(self, _icon):
+        self.job.created=[(9,"pets")]
+        result=Panel("pets","result",1,dict(pet="测试精灵",quality="史诗"),
+                     {"register":(650,591),"nursery":(52,17)})
+        self.job._read=Mock(return_value=result)
+        with self.assertRaises(Blocked):
+            self.job.perform("育蛋")
+        self.assertEqual(self.calls,[(620,39)])
+        self.assertFalse(self.job.created)
+        self.assertIsNone(self.w.ledger.pending_action())
+
     def test_foreign_panel_or_natural_collection_blocks_input(self):
         self.dev.refresh.return_value={19:Mock()}
         self.job.perform("核账")

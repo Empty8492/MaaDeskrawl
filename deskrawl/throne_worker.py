@@ -100,8 +100,11 @@ class ThroneWorker:
     def _pending(self):
         pending = self.ledger.pending_action()
         if pending:
+            detail = pending["operation"]+"回执不完整，保留现场，不重发"
+            if pending["operation"] == "破壳" and (pending.get("after") or {}).get("phase") == "register_started":
+                detail = "破壳已核实，图鉴收录结果待核对，不重发"
             self.state.update(hold=True, phase="操作待核对", next_at=None, next_kind=None,
-                              detail=pending["operation"]+"回执不完整，保留现场，不重发")
+                              detail=detail)
             self._task = None
             return True
         return False
