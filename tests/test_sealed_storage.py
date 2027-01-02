@@ -52,6 +52,20 @@ class SealedStorageTests(unittest.TestCase):
             self.assertEqual(self.job["reviewed"],["8"])
             self.f.dev.click.assert_not_called()
 
+    def test_ground_refill_only_inspects_new_sources(self):
+        self.job.update(store_offset=1,drops={"21":"trip-1-59-60","22":"trip-0-17-60"})
+        self.s.update(id="trip",batch=1,new_slots=dict(self.job["drops"]),ground_checked=True,
+                      merchant_checked=True,stash_reviewed=True,after=59,ground_receipts=1,
+                      receipts=[dict(name="银色宝箱",quality="优秀宝箱",source_key="trip-0-17-60",
+                                     source_slot=22,freed=1,destination=4,after={"bag":59})])
+        self.assertEqual(chest_job._refilled_slots(self.s,self.job),{"21":"trip-1-59-60"})
+        for k in ("pending_deposit","pending_item","pickup_intent","navigation_intent","bag_rearranged"):
+            self.s[k]=True
+            self.assertFalse(chest_job._refilled_slots(self.s,self.job))
+            self.s.pop(k)
+        self.s["receipts"][0]["source_slot"]=24
+        self.assertFalse(chest_job._refilled_slots(self.s,self.job))
+
     def test_off_accepts_all_known_chest_grades_without_using_contents(self):
         for name, (grade, _) in FREE_CHESTS.items():
             with self.subTest(name=name), patch.object(daily_chests, 'enabled', return_value=False):

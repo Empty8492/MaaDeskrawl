@@ -387,12 +387,47 @@ def _burst_receipt(w,result):
     w.emit("仓库开箱",detail,job=j["id"],mode=f.mode,receipt=key,count=count)
 
 
+def _refilled_slots(s,j):
+    """Only the just-collected replacements of verified, vacated chest slots."""
+    if (not s.get("ground_checked") or s.get("stage")!=STAGE or s.get("mode")!="gray4"
+            or not s.get("returned") or not s.get("merchant_checked") or s.get("used")!=60
+            or not j.get("daily") or not j.get("active") or j.get("step")!="bulk"
+            or j.get("batch")!=1 or not j.get("bulk_equipment") or not j.get("town")
+            or any(j.get(k) for k in ("pending_boxes","intent","opened","stored","sold","taken",
+                                      "salvaged","reviewed","offers","allow_store_all"))
+            or any(s.get(k) for k in (*BUSY,"bag_rearranged","field_burst","sold","bulk_checked",
+                                      "stash_plan","gate_recheck","no_space"))
+            or not combat_recovery._prior_chest_receipts(s,j)):
+        return {}
+    records=s["receipts"]
+    last=records[-1].get("after") or {}
+    used=last.get("bag")
+    if (type(used) is not int or not 0<used<60 or used!=s.get("after")
+            or s.get("ground_receipts")!=len(records) or type(s.get("batch")) is not int):
+        return {}
+    source=f"{s['id']}-{s['batch']}-{used}-60"
+    vacant={str(row["source_slot"]-1) for row in records}
+    picks={k:v for k,v in s["new_slots"].items() if v==source}
+    if (len(picks)!=60-used or not picks.keys()<=vacant or
+            any(j.get("drops",{}).get(k)!=source or int(k) in s.get("protected_baseline",[]) for k in picks)):
+        return {}
+    return picks
+
+
 def _bulk(w):
     from . import bulk_sale, daily_chests
     f=w.farm
     j=f.session["chest_job"]
     s=f.session
     frame=f.frame()
+    if (w.target=="gray4" and f.mode=="gray4" and f.last_count==60 and not daily_chests.enabled()
+            and (picks:=_refilled_slots(s,j)) and combat_recovery.clear_town(frame)
+            and not merchant.trade_menu(frame)):
+        # No second sale. Each chest must still pass origin, lock, hover
+        # and warehouse checks in deposit_sealed before it can be transferred.
+        move(w,"town","核对地面新收宝箱","按本次拾取逐格核对，保留其余物品",
+             sealed_only=True,drops=picks)
+        return
     if merchant.shop(frame):
         try:
             bulk_sale.run(f)
