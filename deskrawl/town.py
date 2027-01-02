@@ -502,6 +502,12 @@ class Town:
             pause(1.5)
             frame=self.app.frame()
             info=analyze(frame)
+            # A long intervening lease for another game is not a map
+            # timeout. A new verified direction is progress within the cap.
+            if info['inferno'] and info.get('pan') and not info.get('node'):
+                self.stuck_since=None
+                self.app.status("寻找灰烬之冠 4","已核实下一段平移方向")
+                return
         pos=info['node']
         if not info['inferno'] or not pos:return self.wait_state('地图中未定位灰 4')
         # A tooltip at the upper left can cover both difficulty anchors.

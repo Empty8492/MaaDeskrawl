@@ -161,7 +161,7 @@ def _inferno_label_strokes(patch: np.ndarray, ref: np.ndarray) -> bool:
     return True
 
 
-def _is_inferno(frame: np.ndarray, offset: Point) -> bool:
+def _is_inferno(frame: np.ndarray, offset: Point, color: np.ndarray | None = None) -> bool:
     icon = _near(frame, "inferno_icon", 0.84, _shift((698, 43), offset))
     label = _near(frame, "inferno_label", 0.88, _shift((647, 94), offset))
     if icon is not None and label is not None:
@@ -190,7 +190,16 @@ def _is_inferno(frame: np.ndarray, offset: Point) -> bool:
             a, b = (cv2.GaussianBlur(im, (0, 0), 1.2) for im in (patch, ref))
             if cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0] >= smooth:
                 continue
-        return name == "inferno_label" and _inferno_label_strokes(patch, ref)
+        if name != "inferno_label":
+            return False
+        if _inferno_label_strokes(patch, ref):
+            return True
+        # The gold ring of a completed level may overlap the translucent
+        # difficulty label. Its bright pixels are not white text.
+        if color is None:
+            return False
+        label=color[y:y+h,x:x+w]
+        return label.shape==(h,w,3) and _inferno_label_strokes(label.min(axis=2),ref)
     return True
 
 
@@ -499,7 +508,7 @@ def analyze(frame: np.ndarray) -> MapObservation:
         return result
     result["map"] = True
     result["snowtown"] = _centered_on_snowtown(gray, offset)
-    result["inferno"] = _is_inferno(gray, offset)
+    result["inferno"] = _is_inferno(gray, offset, frame)
     if not result["inferno"]:
         return result
 

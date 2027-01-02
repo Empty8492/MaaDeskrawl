@@ -33,6 +33,16 @@ def _world_map(points=(), *, inferno=True):
 
 
 class MarketMapTest(unittest.TestCase):
+    def test_colored_stage_ring_does_not_become_a_white_character(self):
+        frame=_world_map(((409,289),(393,462),(183,598),(162,443)))
+        label=frame[114:130,147:177]
+        ref=cv2.cvtColor(label,cv2.COLOR_BGR2GRAY)
+        pixels=np.argwhere(ref<90)[::8]
+        label[pixels[:,0],pixels[:,1]]=(24,175,230)
+        self.assertTrue(mapnav.analyze(frame)["inferno"])
+        label[:,:15]=(24,175,230)
+        self.assertFalse(mapnav.analyze(frame)["inferno"])
+
     def test_route_before_the_volcano_terrain_is_visible(self):
         for rings, direction in (
             (((422, 147), (569, 103), (278, 315), (260, 439)), (1, 1)),
