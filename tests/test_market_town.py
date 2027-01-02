@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from deskrawl import combat_recovery as cr, town
+from deskrawl import combat_recovery as cr, town, merchant
 
 
 def market():
@@ -20,6 +20,43 @@ def market():
 
 
 class OpenMarket(TestCase):
+    def test_only_unsubmitted_grocer_job_can_resume_once(self):
+        from deskrawl.rift_worker import SessionTown
+        f=Mock(last_count=60)
+        f.owner.target="gray4"
+        im=market()
+        f.frame.return_value=im
+        j=dict(daily=True,active=False,step="bulk",detail="未确认杂货商人悬停名称",
+               drops={"1":"abc"},id="original")
+        f.session=dict(id="trip",mode="gray4",used=60,stage="map",new_slots=j["drops"].copy(),bag_blocked=True,
+                       route_only=True,returned=True,chest_job=j)
+        job=SessionTown(f)
+        with patch("deskrawl.rift_worker.pause"),patch.object(cr,"clear_town",return_value=True):
+            for k in ("pending_deposit","pending_item","merchant_checked","bulk_checked"):
+                f.session[k]=True
+                self.assertFalse(job._resume_market_arrival(im))
+                f.session.pop(k)
+            self.assertTrue(job._resume_market_arrival(im))
+            self.assertEqual(f.session["stage"],"warehouse_chests")
+            self.assertEqual(j["id"],"original")
+            self.assertFalse(job._resume_market_arrival(im))
+        f.dev.click.assert_not_called()
+        f.dev.key.assert_not_called()
+
+    def test_grocer_requires_both_lines_at_correct_market_stall(self):
+        im=market()
+        x,y=town.market_vault(im)
+        point=(x-535,y-10)
+        l,t=point
+        im[t-78:t-63,l-27:l+20]=220
+        im[t-55:t-39,l-31:l+25]=(32,120,180)
+        reader=Mock()
+        for name,role,ok in (("老奶奶","杂货商人",True),("老奶奶","铁匠",False),("陌生人","杂货商人",False)):
+            reader._ocr.return_value=[(name,.999),(role,.999)]
+            self.assertEqual(merchant._grocer_hover(im,point,reader),ok)
+        im[806:881,1150:1439]=0
+        self.assertFalse(merchant._grocer_hover(im,point,reader))
+
     def test_independent_anchors(self):
         p=town.roof(market())
         self.assertIsNotNone(p)

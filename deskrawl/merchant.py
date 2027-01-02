@@ -368,6 +368,22 @@ def _grocer_hover(frame, point, reader):
     role_ink = orange >= 90
     orange_hue = (red - green >= 22) & (green - blue >= 15)
     name_x, name_y, name_width, name_height = cv2.boundingRect((white >= 90).astype(np.uint8))
+    if 43<=name_width<=50 and 12<=name_height<=18 and abs(name_x+name_width/2-54)<=3:
+        from .town import market_vault
+        vault=market_vault(frame)
+        if not vault or point!=(vault[0]-535,vault[1]-10):
+            return False
+        # The non-winter grocer's shorter name sits over the awning.
+        # Exclude the warm wooden post outside the orange role caption.
+        line=orange[:20,7:67]
+        rx,ry,rw,rh=cv2.boundingRect((line>=90).astype(np.uint8))
+        if not (50<=rw<=59 and 12<=rh<=17 and abs(rx+rw/2-30)<=3 and
+                20<=24+ry-name_y<=26):
+            return False
+        crops=[cv2.resize(np.pad(glyphs,((3,3),(4,4))),None,fx=2,fy=2,
+                          interpolation=cv2.INTER_CUBIC) for glyphs in (white[:,25:82],line)]
+        (who,a),(job,b)=reader._ocr(crops)
+        return who=="老奶奶" and job=="杂货商人" and min(a,b)>=.98
     role_x, role_y, role_width, role_height = cv2.boundingRect(role_ink.astype(np.uint8))
     if not (87 <= name_width <= 100 and 12 <= name_height <= 18
             and 48 <= role_width <= 60 and 11 <= role_height <= 17):
@@ -393,7 +409,7 @@ def enter_shop(app):
         p=roof(v)
         if p is None or vis.role(v):raise Blocked('未确认雪城交易入口')
         # The open-air market has a wider gap between the vault and
-        # Ingrid's stall. A projected position never authorizes a click.
+        # the grocer. A projected position never authorizes a click.
         xy=(p[0]-535,p[1]-10) if market_vault(v)==p else (p[0]-445,p[1]+6)
         def vendor(f):
             return roof(f)==p and _grocer_hover(f,xy,app.reader)
@@ -404,7 +420,9 @@ def enter_shop(app):
         for _ in range(16):
             pause(.28)
             if trade_menu(app.frame()):break
-        else:raise Blocked('未见杂货商的交易菜单')
+        else:
+            app.evidence_frame("unverified-merchant-menu",app.frame())
+            raise Blocked('未见杂货商的交易菜单')
     app.dev.click((642,830),trade_menu)
     pause(.8)
     if not shop(app.frame()):raise Blocked('商店回购栏与背包未就绪')

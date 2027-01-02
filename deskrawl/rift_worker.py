@@ -247,8 +247,38 @@ class SessionTown(Town):
         self.app.owner.emit("恢复整理","已核实未提交的存仓计划，重新定位储物箱，完成后返回灰 4",mode=self.app.mode)
         return True
 
+    def _resume_market_arrival(self, frame):
+        """A failed grocer hover predates the merchant click and all sales."""
+        from .town import market_vault
+        from .chest_job import STAGE
+        s=self.s
+        j=s.get("chest_job") or {}
+        if (not j.get("daily") or j.get("active") or j.get("step")!="bulk"
+                or j.get("detail")!="未确认杂货商人悬停名称" or j.get("drops")!=s.get("new_slots")
+                or not s.get("new_slots") or self.app.last_count!=60 or s.get("used")!=60
+                or not s.get("bag_blocked") or not s.get("returned") or not s.get("route_only")
+                or s.get("mode")!="gray4" or self.app.owner.target!="gray4"
+                or any(j.get(k) for k in ("intent","sold","salvaged","opened","stored","taken","offers","reviewed"))
+                or any(s.get(k) for k in ("market_resumed","pending_item","pending_deposit","navigation_intent",
+                                           "pickup_intent","sold","bulk_checked","gate_recheck","receipts",
+                                           "merchant_checked","stash_reviewed","chest_check","stash_plan"))
+                or not recovery.clear_town(frame) or not market_vault(frame)):
+            return False
+        pause(.35)
+        fresh=self.app.frame()
+        if not recovery.clear_town(fresh) or market_vault(fresh)!=market_vault(frame):
+            return False
+        for key in ("bag_blocked","route_only","recovery_reason"):
+            s.pop(key,None)
+        j.update(active=True,phase="确认杂货商人",detail="仅恢复尚未进入商店的原趟整理")
+        self.advance(STAGE,market_resumed=True)
+        self.app.owner.emit("恢复整理","无雪集市与未提交记录一致，复核杂货商姓名",mode="gray4")
+        return True
+
     def do_map(self, frame):
         owner = self.app.owner
+        if self._resume_market_arrival(frame):
+            return
         if self._resume_unopened_storage(frame):
             return
         if self.s.get("bag_blocked"):
