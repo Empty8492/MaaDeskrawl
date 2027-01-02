@@ -16,23 +16,6 @@
   flex-wrap: wrap;
 }
 
-.official-banner.throne img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center;
-}
-
-.throne-banner-label {
-  position: absolute;
-  inset: auto 20px 14px;
-  color: #f8edcb;
-  font-size: clamp(22px, 3vw, 38px);
-  font-weight: 750;
-  letter-spacing: 0.08em;
-  text-shadow: 0 2px 12px #171017;
-}
-
 .throne-card .game-description {
   flex-wrap: wrap;
 }

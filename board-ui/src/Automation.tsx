@@ -50,7 +50,7 @@ import LootRecent from './LootRecent'
 import { lootStats } from './lootModel'
 import deskrawlBanner from './deskrawl-official.png'
 import tbhBanner from './tbh-official.png'
-import throneBanner from './throne-banner.svg'
+import throneBanner from './throne-official.jpg'
 import './automation.css'
 
 const banners = { deskrawl: deskrawlBanner, tbh: tbhBanner, throne: throneBanner }
@@ -61,7 +61,6 @@ export function GameBanner({ game }: { game: AutomationGame }) {
       style={{ '--banner-art': `url("${banners[game]}")` } as CSSProperties}
     >
       <img src={banners[game]} alt={automationGameNames[game]} />
-      {game === 'throne' && <span aria-hidden="true" className="throne-banner-label">挂机王座</span>}
     </div>
   )
 }

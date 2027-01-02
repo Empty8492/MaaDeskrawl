@@ -270,7 +270,7 @@ def open_board(*, readonly=False, hidden=False, on_start=None):
     api=BoardAPI(BASE/'runtime',readonly=readonly)
     appearance = api.preferences().get('appearance', 'system')
     url = f'{UI.resolve().as_uri()}#appearance={appearance}'
-    title='MaaDeskrawl  ·  挂机看板'
+    title='挂机助手'
     window=webview.create_window(title,url=url,js_api=api,width=1320,height=872,
                                  min_size=(710,520),background_color=_appearance_background(appearance),
                                  hidden=hidden,text_select=True)

@@ -196,6 +196,21 @@ try {
   const title = (name) => page.getByRole('heading', { name, exact: true, level: 1 }).waitFor()
   const main = page.locator('main')
   const card = page.locator('.throne-card')
+  const banner = page.getByRole('img', { name: '挂机王座', exact: true })
+  const checkBanner = async () => {
+    assert.deepEqual(
+      await banner.evaluate(async (image) => {
+        await image.decode()
+        return [
+          image.naturalWidth,
+          image.naturalHeight,
+          getComputedStyle(image).objectFit,
+          image.parentElement.textContent.trim(),
+        ]
+      }),
+      [460, 215, 'contain', ''],
+    )
+  }
   const columns = (selector) =>
     page
       .locator(selector)
@@ -206,6 +221,9 @@ try {
   }
 
   await title('三游戏总览')
+  assert.equal(await page.title(), '挂机助手')
+  await button('挂机助手首页').waitFor()
+  await checkBanner()
   await card.getByText('简单 9-2', { exact: true }).waitFor()
   await card.getByText('简单 9-3 · 战败', { exact: true }).waitFor()
   for (const [width, count] of [
@@ -220,6 +238,7 @@ try {
   }
   await button('打开挂机王座主页').click()
   await title('挂机王座')
+  await checkBanner()
   assert.equal(await columns('.throne-panels'), 1)
   assert.equal(await main.evaluate((element) => element.scrollWidth <= element.clientWidth), true)
   await page.setViewportSize({ width: 1440, height: 900 })

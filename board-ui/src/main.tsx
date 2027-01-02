@@ -617,7 +617,7 @@ function App() {
     return (
       <div className="loading">
         <Logo />
-        <strong>MaaDeskrawl</strong>
+        <strong>挂机助手</strong>
         <p role="status">{error || '正在读取本地账本…'}</p>
         {error && (
           <button className="button" onClick={() => refresh(true)}>
@@ -658,9 +658,9 @@ function App() {
         >
           {mobile && <button className="scrim" aria-label="关闭导航" onClick={() => toggle(false)} />}
           <aside>
-            <button className="brand" onClick={() => go({ page: 'home' })} aria-label="MaaDeskrawl 首页">
+            <button className="brand" onClick={() => go({ page: 'home' })} aria-label="挂机助手首页">
               <Logo />
-              <strong>MaaDeskrawl</strong>
+              <strong>挂机助手</strong>
             </button>
             <nav aria-label="应用导航">
               {navButton('home')}

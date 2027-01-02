@@ -623,7 +623,7 @@ class Dashboard:
         self.sale_stamp = None
         self.transaction_stamp = (None, None)
         self.transactions: tuple[SaleTransaction, ...] = ()
-        root.title("双游戏挂机看板")
+        root.title("挂机助手")
         root.geometry("1120x680")
         root.minsize(720, 460)
         root.configure(background=BACKGROUND)
@@ -633,7 +633,7 @@ class Dashboard:
         body.pack(fill=tk.BOTH, expand=True)
         top = ttk.Frame(body)
         top.pack(fill=tk.X)
-        ttk.Label(top, text="双游戏挂机看板", style="Title.TLabel").pack(side=tk.LEFT)
+        ttk.Label(top, text="挂机助手", style="Title.TLabel").pack(side=tk.LEFT)
         self.foreground = ttk.Label(top, style="Muted.TLabel")
         self.foreground.pack(side=tk.RIGHT)
         ttk.Label(body, text="停止观察只结束双窗采集。灰 4 助手有独立的停止和暂停控制。",
