@@ -60,6 +60,21 @@ class OpenMarket(TestCase):
         app.dev.ctrl.post_swipe.assert_called_once_with(1028,642,1348,858,620)
         app.dev.click.assert_not_called()
 
+    def test_eastern_approach_avoids_neighbour_pin_and_rechecks_terrain(self):
+        dev=Mock()
+        app=Mock(session={},dev=dev)
+        job=town.Town(app)
+        job.wait_state=Mock()
+        missing=dict(map=True,inferno=True,gray4=False,node=None,pan=None)
+        corner=dict(missing,node=(809,451))
+        with patch.object(town,"pause"),patch.object(town.vis,"near",return_value=False), \
+             patch.object(town.vis,"locate",return_value=(.84,(1022,544))), \
+             patch.object(town,"analyze",side_effect=[missing,corner,corner,missing]):
+            job.do_map(market())
+        self.assertEqual(dev.hover.call_args_list[0].args[0],(959,390))
+        dev.ctrl.post_swipe.assert_called_once_with(1028,725,1348,941,620)
+        dev.click.assert_not_called()
+
     def test_other_map_tooltip_only_allows_moving_away(self):
         from deskrawl.mapnav import _template
         g=np.zeros((1068,1920),dtype=np.uint8)

@@ -183,7 +183,18 @@ def chest_hover(frame,point):
 
 def uncover_difficulty(dev,frame,info):
     """Move off a map tooltip. This alone never confirms a node or difficulty."""
-    if not info['map'] or info['inferno']:
+    if not info['map']:
+        return False
+    if info['inferno']:
+        # A neighbouring pin can obscure both terrain anchors even when
+        # the difficulty itself remains readable. Only move, then re-scan.
+        if (info.get("node", False) is None and not info.get("pan")
+                and not info.get("gray4") and not info.get("hover4")
+                and vis.locate(frame,'nodehover',(530,355,1390,970))[0]>.82
+                and dev.owns((959,390))):
+            dev.hover((959,390))
+            pause(.45)
+            return True
         return False
     from .mapnav import _hovering_gray4
     gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
@@ -534,6 +545,10 @@ class Town:
             # Start to the right of the volcanic nodes. A handle over a
             # nearby pin would raise another tooltip above the difficulty.
             start,end=(1028,642),(1348,858)
+            # In the east-coast route this handle can be on Gray Crown 2,
+            # 212 px right and 198 px below the target on the native map.
+            if abs(pos[0]+212-start[0])<40 and abs(pos[1]+198-start[1])<40:
+                start,end=(1028,725),(1348,941)
             self.dev.hover(start)
             check=analyze(self.app.frame())
             if (not self.dev.owns(start) or not self.dev.owns(end)
