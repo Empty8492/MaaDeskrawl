@@ -188,8 +188,13 @@ def _is_inferno(frame: np.ndarray, offset: Point, color: np.ndarray | None = Non
             # The translucent rim picks up the terrain while panning. Check
             # the lit center of the selected skull, independent of the coast.
             patch, ref = patch[6:18, 12:33], ref[6:18, 12:33]
-        if abs(patch.mean()-ref.mean()) > 13:
-            return False
+        difference = abs(patch.mean()-ref.mean())
+        if difference > 13:
+            # Open water darkens the translucent label. Only allow the
+            # darker variant at its registered position with both glyphs.
+            if (name != "inferno_label" or patch.mean() >= ref.mean()
+                    or difference > 18 or not _inferno_label_strokes(patch, ref)):
+                return False
         if not .75 * ref.std() <= patch.std() <= 1.25 * ref.std():
             return False
         if cv2.matchTemplate(patch, ref, cv2.TM_CCOEFF_NORMED)[0, 0] >= raw:

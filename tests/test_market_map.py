@@ -91,6 +91,20 @@ class MarketMapTest(unittest.TestCase):
             with self.subTest():
                 self.assertIsNone(mapnav.analyze(frame)["pan"])
 
+    def test_dark_sea_under_the_label_requires_both_strokes_and_the_selected_skull(self):
+        from unittest.mock import patch
+        gray = cv2.cvtColor(_world_map(()), cv2.COLOR_BGR2GRAY)
+        label = gray[114:130,147:177]
+        ref = label.copy()
+        label[ref < 155] = np.maximum(ref[ref < 155].astype(int) - 20, 0)
+        self.assertTrue(13 < ref.mean() - label.mean() <= 18)
+        with patch.object(mapnav, "_near", return_value=None):
+            self.assertTrue(mapnav._is_inferno(gray, _SHELL))
+            for region in (np.s_[114:130,147:162], np.s_[114:130,162:177], np.s_[69:81,210:231]):
+                wrong = gray.copy()
+                wrong[region] = 0
+                self.assertFalse(mapnav._is_inferno(wrong, _SHELL))
+
     def test_terrain_behind_inferno_label_still_requires_both_glyphs_and_skull(self):
         rings = ((409, 289), (393, 462), (183, 598), (162, 443))
         frame = _world_map(rings)
