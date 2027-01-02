@@ -135,6 +135,9 @@ def _identity(process):
 
 def _desktop():
     root = _steam_root()
+    # -applaunch creates a short-lived second steam.exe. It is a messenger,
+    # not the logged-in client, regardless of process enumeration order.
+    active_pid = _registry(_STEAM_KEY + r"\ActiveProcess", "pid")
     installed = _installed(root) if root is not None else {}
     found = {name: [] for name in _GAMES}
     uncertain = set()
@@ -159,7 +162,8 @@ def _desktop():
             else:
                 uncertain.add(name)
         elif identity.exe == root / "steam.exe":
-            client = identity
+            if client is None or identity.pid == active_pid:
+                client = identity
             steam_pids.add(identity.pid)
         elif executable == "steamwebhelper.exe" and identity.exe.is_relative_to(root):
             steam_pids.add(identity.pid)
@@ -491,6 +495,17 @@ def start_games(*, start_guard=nullcontext):
                     if name not in desktop.running:
                         _forget(name)
                         _launch(desktop.root, game)
+                # Do not queue the next title while Steam is still processing
+                # this launch. A prompt or missing process requires inspection.
+                while True:
+                    desktop = _desktop()
+                    if not desktop.logged_in or desktop.client != expected_client or _steam_prompt(desktop):
+                        return _result(False, "请到电脑端处理 Steam 登录或云存档提示", desktop, verified)
+                    if name in desktop.uncertain or time.monotonic() >= deadline:
+                        return _result(False, "游戏启动仍待核实，请到电脑端检查", desktop, verified)
+                    if name in desktop.running and _main_window(name, desktop.running[name]):
+                        break
+                    time.sleep(0.5)
 
         confirmed = {}
         while True:

@@ -83,6 +83,24 @@ class SteamTests(TestCase):
         self.assertFalse(any(result["verified"].values()))
         self.launch.assert_not_called()
 
+    def test_short_lived_launcher_cannot_replace_logged_in_steam_client(self):
+        launcher = steam._Process(45, 8.0, self.client.exe)
+        with patch.object(steam, "_steam_root", return_value=self.root), \
+             patch.object(steam, "_installed", return_value=self.installed), \
+             patch.object(steam, "_registry", side_effect=lambda key, field: self.client.pid if field == "pid" else 1), \
+             patch.object(steam.psutil, "process_iter", return_value=[
+                 SimpleNamespace(info={"name": "steam.exe"}) for _ in range(2)]):
+            for order in ((launcher, self.client), (self.client, launcher)):
+                with patch.object(steam, "_identity", side_effect=order):
+                    state = steam._desktop()
+                    self.assertEqual(state.client, self.client)
+                    self.assertTrue(state.logged_in)
+
+    def test_never_queue_next_game_if_steam_has_not_launched_the_first(self):
+        self.launch.side_effect = None
+        self.assertFalse(steam.start_games(start_guard=self.guard)["ok"])
+        self.assertEqual(self.launch.call_count, 1)
+
     def test_start_only_launches_missing_games_and_releases_guard_before_hud_check(self):
         self.running["deskrawl"] = self.processes["deskrawl"]
 
