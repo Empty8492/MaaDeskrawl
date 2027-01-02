@@ -68,7 +68,52 @@ def _panned_grocer(frame,center):
     return None
 
 
+def market_vault(frame):
+    """Non-winter town. Locate the pair of canopies, both tiled roofs and paving.
+
+    The projected chest position is only a hover candidate. Opening storage
+    still requires the storage tooltip at that point in two separate frames.
+    """
+    if frame.shape[:2] != (1068,1920):
+        return None
+    strip=cv2.cvtColor(frame[768:905],cv2.COLOR_BGR2HSV)
+    violet=cv2.inRange(strip,(131,46,54),(164,168,199))
+    if cv2.countNonZero(violet)<3500:
+        return None
+    blue=cv2.inRange(strip,(85,33,58),(112,180,201))
+    kernel=np.ones((6,6),np.uint8)
+    def canopies(mask):
+        closed=cv2.morphologyEx(mask,cv2.MORPH_CLOSE,kernel)
+        return [int(x+w//2) for x,y,w,h,n in cv2.connectedComponentsWithStats(closed)[2][1:]
+                if 90<=w<=167 and 66<=h<=113 and 14<=y<=46 and 4300<n<13000]
+    left,right=canopies(violet),canopies(blue)
+    pairs=[(x,y) for x in left for y in right if 141<=y-x<=179]
+    if len(pairs)!=1:
+        return None
+    _,b=pairs[0]
+    x=b+231
+    if not 470<=x<=1680:
+        return None
+    def tile(l,t,r,bottom):
+        blue,green,red=cv2.split(frame[t:bottom,x+l:x+r].astype(np.int16))
+        return ((red>green+4)&(green>blue+5)&(blue>19)&(red<174)).mean()
+    if (tile(-105,816,30,866)<.74 or tile(117,819,232,864)<.73
+            or tile(-223,983,45,1012)<.43
+            or (frame[715:758,x-210:x+29].max(axis=2)<30).mean()<.85):
+        return None
+    # Silver vertical straps on the lid, separate from the tiled roof.
+    lid=frame[917:945,x-53:x+54]
+    light=(lid.min(axis=2)>110).sum(axis=0)
+    bands=np.flatnonzero(light>=6)
+    if (len(bands)<5 or np.ptp(bands)<32) and not chest_hover(frame,(x,940)):
+        return None
+    return x,940
+
+
 def roof(frame):
+    point=market_vault(frame)
+    if point is not None:
+        return point
     strength, center=vis.locate(frame,'snowroof',(300,730,1170,911))
     if strength<.73 or center is None:
         # The camera pans after the hero walks to the grocer. The roof and

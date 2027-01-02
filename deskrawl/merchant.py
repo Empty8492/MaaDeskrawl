@@ -386,13 +386,15 @@ def _grocer_hover(frame, point, reader):
 
 
 def enter_shop(app):
-    from .town import roof
+    from .town import roof, market_vault
     v=app.frame()
     if shop(v):return
     if not trade_menu(v):
         p=roof(v)
         if p is None or vis.role(v):raise Blocked('未确认雪城交易入口')
-        xy=(p[0]-445,p[1]+6)
+        # The open-air market has a wider gap between the vault and
+        # Ingrid's stall. A projected position never authorizes a click.
+        xy=(p[0]-535,p[1]-10) if market_vault(v)==p else (p[0]-445,p[1]+6)
         def vendor(f):
             return roof(f)==p and _grocer_hover(f,xy,app.reader)
         app.dev.hover(xy)

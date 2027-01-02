@@ -182,6 +182,22 @@ def step(w, frame):
     if not ((clear_town(frame) and clear_town(fresh)) or
             (state["map"] and state["inferno"] and again["map"] and again["inferno"])):
         return _wait(w,"等待城镇或地图稳定")
+    # An unrecognized arrival after the full-bag return is still the same
+    # trip. Do not navigate away from the drops or send another return key.
+    if (not intent and s.get("recovery_from")=="return" and s.get("previous")=="return"
+            and s.get("recovery_reason")=="回城读条或场景不明" and s.get("returns") in (1,2,3)
+            and f.mode==w.target==s.get("mode")=="gray4" and s.get("used")==f.last_count==60
+            and s.get("new_slots") and not (s.get("field_burst") or {}).get("intent")
+            and not (s.get("chest_job") or {}).get("active")
+            and not any(s.get(k) for k in ("gate_recheck","route_only","returned","merchant_checked",
+                                            "chest_check","bulk_checked","pending_item","pending_deposit"))
+            and clear_town(frame) and clear_town(fresh) and roof(frame)==roof(fresh)):
+        f.evidence_frame("recovered-full-arrival",fresh)
+        s.pop("hold_reason",None)
+        s.pop("recovery_reason",None)
+        f.stash.advance("sell",returned=True)
+        w.emit("恢复整理","两帧确认满包回城，沿用本趟背包和物品凭据",mode=f.mode)
+        return
     # A missed visual anchor after leaving the shop has no pending input.
     # Resume this completed bulk check once. Preserve all protected slots and
     # never replay a sale, deposit, paid entry, or collect action.
