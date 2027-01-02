@@ -20,6 +20,22 @@ def market():
 
 
 class OpenMarket(TestCase):
+    def test_new_menu_rechecks_title_trade_and_exit_at_one_position(self):
+        im=market()
+        x=town.market_vault(im)[0]-539
+        im[800:813,x-21:x+21]=(49,153,215)
+        reader=Mock()
+        labels=[("老奶奶",.99),("交易",.99),("离开",.99)]
+        reader._ocr.return_value=labels
+        with patch.object(merchant.vis,"near",return_value=True):
+            self.assertTrue(merchant._market_trade_verified(im,(x,832),reader))
+            for i in range(3):
+                reader._ocr.return_value=labels[:i]+[("未知",.999)]+labels[i+1:]
+                self.assertFalse(merchant._market_trade_verified(im,(x,832),reader))
+            reader._ocr.return_value=[]
+            self.assertFalse(merchant._market_trade_verified(im,(x,832),reader))
+            self.assertFalse(merchant._market_trade_verified(im,(642,830),reader))
+
     def test_only_unsubmitted_grocer_job_can_resume_once(self):
         from deskrawl.rift_worker import SessionTown
         f=Mock(last_count=60)

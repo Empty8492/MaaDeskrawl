@@ -333,6 +333,41 @@ def confirm_sale(app,pre,key):
     return final
 
 def trade_menu(f):
+    if _market_menu(f) is not None:
+        return True
+    return _winter_menu(f)
+
+
+def _market_menu(f):
+    """Find the two menu rows below the title. Never reuse a winter click here."""
+    from .town import market_vault
+    vault=market_vault(f)
+    if not vault:
+        return None
+    x=vault[0]-539
+    if x<50 or not vis.near(f,'trade-leave',x-19,846,5,.81):
+        return None
+    title=f[799:816,x-34:x+34].astype(np.int16)
+    b,g,r=cv2.split(title)
+    ink=(r>156)&(r>g+20)&(g>b+32)
+    l,t,width,height=cv2.boundingRect(ink.astype(np.uint8))
+    if not (39<=width<=48 and 11<=height<=17 and abs(l+width/2-34)<4):
+        return None
+    return (x,832)
+
+
+def _market_trade_verified(f,point,reader):
+    if _market_menu(f)!=point:
+        return False
+    x,_=point
+    rows=[cv2.resize(cv2.cvtColor(f[y:y+22,x-34:x+34],cv2.COLOR_BGR2GRAY),None,fx=3,fy=3)
+          for y in (795,819,845)]
+    labels=reader._ocr(rows)
+    return len(labels)==3 and all(word==expected and conf>=.96 for (word,conf),expected in
+                                  zip(labels,("老奶奶","交易","离开")))
+
+
+def _winter_menu(f):
     if not (vis.near(f,'merchant-name',598,795,6,.87)
             and vis.near(f,'trade-leave',623,844,6,.81)):
         return False
@@ -423,7 +458,18 @@ def enter_shop(app):
         else:
             app.evidence_frame("unverified-merchant-menu",app.frame())
             raise Blocked('未见杂货商的交易菜单')
-    app.dev.click((642,830),trade_menu)
+    current=app.frame()
+    target=_market_menu(current)
+    if target is not None:
+        def verify_menu(view):
+            return _market_trade_verified(view,target,app.reader)
+        if not verify_menu(current):
+            raise Blocked("集市商人菜单三行文字未核实")
+        app.dev.click(target,verify_menu)
+    else:
+        if not _winter_menu(current):
+            raise Blocked("交易菜单已变化")
+        app.dev.click((642,830),_winter_menu)
     pause(.8)
     if not shop(app.frame()):raise Blocked('商店回购栏与背包未就绪')
 
