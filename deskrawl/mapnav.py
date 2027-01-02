@@ -332,7 +332,14 @@ def _gray4_title(frame: np.ndarray, gray: np.ndarray, region: Rect, *, hover: bo
     title = _find(gray, name, 0.91, region)
     digit = _near(gray, number, 0.94, _shift(title, digit_offset), (9, 2)) if title else None
     banner = None
-    if title and not hover and not digit:
+    if not hover and not digit:
+        # The name and digit can both fall between pixel rows. A weaker
+        # candidate is only a search origin for the four registered labels.
+        candidate = title or _find(gray, name, .88, region)
+    else:
+        candidate = None
+    if candidate is not None:
+        title = candidate
         point = _shift(title, digit_offset)
         if (_registered(gray,_template(name),title,.96)
                 and _registered(gray,_template(number),point,.97)

@@ -257,6 +257,27 @@ class MapNavigationTests(unittest.TestCase):
         self.assertFalse(wrong_hover["hover4"])
         self.assertIsNone(wrong_hover["go"])
 
+    def test_fractional_title_candidate_alone_cannot_confirm_travel(self):
+        from deskrawl import mapnav
+        from unittest.mock import patch
+        frame = _frame(detail=False)
+        x,y = 380,180
+        for name,dx,dy in (("gray_crown_name",0,0),("stage_four",82,2),
+                           ("detail_enemy",3,52),("special_drops",12,253)):
+            _paste(frame,name,x+dx,y+dy)
+        find=mapnav._find
+        def fractional(gray, name, threshold, region=None):
+            if name=="gray_crown_name" and threshold >= .91:
+                return None
+            return find(gray, name, threshold, region)
+        with patch.object(mapnav,"_find",side_effect=fractional):
+            self.assertTrue(analyze(frame)["gray4"])
+            self.assertIsNone(analyze(frame)["go"])
+            for dx,dy in ((82,2),(3,52),(12,253)):
+                missing=frame.copy()
+                missing[y+dy:y+dy+18,x+dx:x+dx+28]=0
+                self.assertFalse(analyze(missing)["gray4"])
+
     def test_compact_hover_above_map_needs_both_headings_and_exact_number(self):
         frame = _frame(shell=(-480,90),detail=False)
         for name, x, y in (("hover_name",431,80),("hover_four",516,80),
