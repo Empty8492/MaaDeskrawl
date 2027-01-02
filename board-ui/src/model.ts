@@ -420,6 +420,7 @@ export type CloudState = 'running' | 'pending' | 'synced' | 'error' | 'unsupport
 export type LocalGames = {
   enabled: boolean
   busy: boolean
+  pending_restore?: boolean
   operation?: LocalGameCommand
   receipt?: Result
   steam?: {

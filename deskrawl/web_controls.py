@@ -98,7 +98,7 @@ def _unsettled(folder: Path, game: str, *, observed: bool, logs=False) -> bool:
             return False
         if progress is None or not isinstance(progress.get("stage"), str):
             raise ValueError(_UNREADABLE)
-        pending = ("pending", "fill_sent", "result_next_stage", "harvest_outbox")
+        pending = ("pending", "fill_sent", "result_next_stage", "harvest_outbox", "cube_continuous_switch")
         if logs:
             pending += ("review_cards", "native_log_rows")
         return progress["stage"] not in ("idle", "scan") or any(progress.get(name) for name in pending)
@@ -459,6 +459,14 @@ def _start_games(steam) -> dict:
     except _READ_ERRORS:
         return _reply(False, started["message"] + "。原助手会话需要本机核对")
     return _reply(started["ok"] is True, started["message"])
+
+
+def pending_restore() -> bool:
+    """The desktop may re-check active games without reissuing -applaunch."""
+    try:
+        return _handoff(automation.ROOT) is not None
+    except _READ_ERRORS:
+        return False
 
 
 def available() -> list[str]:

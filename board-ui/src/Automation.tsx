@@ -136,11 +136,11 @@ export function LocalGameControls({ data, ask }: { data: Data; ask: AskControl }
         <div className="control-actions">
           <button
             className="button"
-            disabled={!canControl || !steam?.logged_in || running === localGameIds.length}
+            disabled={!canControl || !steam?.logged_in || (running === localGameIds.length && !state.pending_restore)}
             onClick={() => ask('games-start')}
           >
             <Play size={15} aria-hidden="true" />
-            一键开启游戏
+            {running === localGameIds.length && state.pending_restore ? '核实画面并恢复助手' : '一键开启游戏'}
           </button>
           <button className="button" disabled={!canControl || !running} onClick={() => ask('games-exit')}>
             <Power size={15} aria-hidden="true" />

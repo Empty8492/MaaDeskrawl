@@ -1,8 +1,15 @@
 """Native bulk corrosion, scoped to the user's existing inventory-only filter."""
+import hashlib
 import time
+
+import cv2
+
 from . import automation, tbh_vision as V
 from .device import Blocked
 
+
+_SWITCH = 'cube_continuous_switch'
+_SWITCH_REVIEW = '连续模式切换结果待核，未再次点击'
 
 
 def _corrosion_click(w, click, *args, **kwargs):
@@ -12,6 +19,93 @@ def _corrosion_click(w, click, *args, **kwargs):
             return False
         click(*args, **kwargs)
         return True
+
+
+def _empty_corrosion(w, frame, title, scope):
+    if w.s.get('stage') != 'corrode' or any(w.s.get(field) for field in (
+            'pending', 'fill_sent', 'result_next_stage', 'review_cards', 'native_log_rows', 'harvest_outbox')):
+        return False
+    return (w.s.get('fill_before') is None and V.locate(frame, 'cube-title') == title
+            and V.locate(frame, 'cube-result-title') is None and V.locate(frame, 'bank') is None
+            and scope == V.offset(title, (-81, 380))
+            and V.near(frame, 'cube-warehouse-neutral', scope)
+            and V.near(frame, 'cube-corrosion-mode', V.offset(title, (-91, 55)))
+            and V.near(frame, 'cube-empty', V.offset(title, (0, 212)))
+            and synthesis_slots_empty(frame, title))
+
+
+def _filter_signature(frame, title):
+    x, y = title
+    # The fill button can turn gray in continuous mode. Compare only the
+    # filter glyphs on its left, which keep their color across both styles.
+    chip = frame[y + 322:y + 344, x - 142:x - 109]
+    if chip.shape != (22, 33, 3):
+        return None
+    glyphs = cv2.cvtColor(chip, cv2.COLOR_BGR2GRAY) > 145
+    return hashlib.sha256(glyphs.tobytes()).hexdigest() if glyphs.sum() >= 12 else None
+
+
+def _single_switch(w, frame, title):
+    x, y = title
+    label = w.text.exactly(w.text.words(frame, (x + 80, y + 363, x + 132, y + 397)), '单次')
+    if (label is None or label.score < .94 or abs(label.x - x - 102) > 5
+            or abs(label.y - y - 380) > 4):
+        return None
+
+    left, top = x + 32, y + 365
+    knob = frame[top:top + 30, left:left + 34]
+    if knob.shape != (30, 34, 3):
+        return None
+    mask = cv2.inRange(knob, (120, 138, 151), (255, 255, 255))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    points = []
+    for sx, sy, width, height, pixels in stats[1:]:
+        px, py = int(left + sx + width // 2), int(top + sy + height // 2)
+        if (12 <= width <= 26 and 13 <= height <= 26 and pixels >= 0.62 * width * height
+                and abs(px - x - 47) <= 5 and abs(py - y - 380) <= 4):
+            points.append((px, py))
+    return points[0] if len(points) == 1 else None
+
+
+def _complete_switch(w, frame, title, scope):
+    saved = w.s.get(_SWITCH)
+    if (not saved or not _empty_corrosion(w, frame, title, scope)
+            or not V.near(frame, 'cube-auto-on', V.offset(title, (84, 380)), 5)
+            or _filter_signature(frame, title) != saved):
+        return w.hold_at(_SWITCH_REVIEW, frame)
+    w.persist(**{_SWITCH: None})
+    return False
+
+
+def _enable_continuous(w, frame, title, scope):
+    original_filter = _filter_signature(frame, title)
+    if original_filter is None or not _empty_corrosion(w, frame, title, scope):
+        return w.hold_at('切换连续模式前未核实空槽、仓库范围或待核操作', frame)
+    point = _single_switch(w, frame, title)
+    if point is None:
+        return w.hold_at('未确认魔方处于可切换的「单次」腐蚀', frame)
+
+    def same_switch(im):
+        if (not _empty_corrosion(w, im, title, scope) or _filter_signature(im, title) != original_filter
+                or V.near(im, 'cube-auto-on', V.offset(title, (84, 380)), 5)):
+            return False
+        current = _single_switch(w, im, title)
+        return current is not None and max(abs(a - b) for a, b in zip(current, point)) <= 2
+
+    def switch_once():
+        # Persist before the click so a restart or interrupted input does not
+        # toggle the control again while the first result is uncertain.
+        w.persist(**{_SWITCH: original_filter})
+        w.dev.click(point, same_switch)
+
+    try:
+        if not _corrosion_click(w, switch_once):
+            return False
+        w.dev.hover(title)
+        after = w.dev.frame()
+    except Blocked:
+        return w.hold_at(_SWITCH_REVIEW, frame)
+    return _complete_switch(w, after, title, scope)
 
 
 def current_cube(w,f):
@@ -28,7 +122,10 @@ def current_cube(w,f):
     w.dev.hover(title)
     now=w.dev.frame()
     guard=lambda im:panel(im) and V.locate(im,'cube-corrosion-mode') and V.near(im,'cube-warehouse-neutral',scope)
-    if not V.locate(now,'cube-auto-on'):return w.hold_at('未确认已启用的「连续」腐蚀',now)
+    if w.s.get(_SWITCH):
+        return _complete_switch(w, now, title, scope)
+    if not V.locate(now,'cube-auto-on'):
+        return _enable_continuous(w, now, title, scope)
     if V.locate(now,'cube-empty'):
         if w.s.get('fill_sent'):
             # In continuous mode the grey fill control can leave the slots
@@ -221,6 +318,8 @@ def switch_recipe(w, frame, title):
 
 def run(w,f):
     w.phase('背包整理','核实原生腐蚀配方及仓库排除设置')
+    if w.s.get(_SWITCH) and not (panel(f) and V.locate(f, 'cube-corrosion-mode')):
+        return w.hold_at(_SWITCH_REVIEW, f)
     if result_box(f):
         return recover_result(w,f)
     if V.locate(f,'cube-corrosion-mode') and panel(f):
@@ -322,6 +421,8 @@ def native_batch(w,f):
 
 def recover_result(w,frame):
     """An unattributed result can be dismissed, but cannot settle a transaction."""
+    if w.s.get(_SWITCH):
+        return w.hold_at(_SWITCH_REVIEW, frame)
     if w.s.get('pending') or w.s.get('fill_sent'):
         return w.hold_at('结果窗与未完成的操作并存，保留现场待核',frame)
     if not result_box(frame):

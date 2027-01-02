@@ -83,8 +83,9 @@ class BoardAPI:
     def _local_games_status(self):
         if not self._can_control_local_games():
             return {'enabled': False, 'busy': False}
-        from . import web_steam
-        return {'enabled': True, **self._games_status, 'steam': web_steam.status()}
+        from . import web_controls, web_steam
+        return {'enabled': True, **self._games_status, 'steam': web_steam.status(),
+                'pending_restore': web_controls.pending_restore()}
 
     def _local_game_action(self, action):
         if not self._can_control_local_games():
