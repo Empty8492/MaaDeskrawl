@@ -166,6 +166,26 @@ def chest_hover(frame,point):
     x,y=point
     return vis.locate(frame,'chest_tip',(x-50,y-91,x+54,y-17))[0]>.83
 
+
+def uncover_difficulty(dev,frame,info):
+    """Only move off a verified gray-4 tooltip. Never infer difficulty underneath it."""
+    if not info['map'] or info['inferno']:
+        return False
+    from .mapnav import _hovering_gray4
+    gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
+    if (vis.locate(frame,'nodehover',(359,230,1030,537))[0]>.82
+            and _hovering_gray4(frame,gray,(410,268,999,517)) and dev.owns((959,390))):
+        dev.hover((959,390))
+        pause(.45)
+        return True
+    return False
+
+
+def corner_pin(info):
+    node=info.get("node")
+    return bool(node and info.get("inferno") and not info.get("gray4")
+                and 530<=node[0]<=913 and 374<=node[1]<=588)
+
 def page(frame):
     return highlighted_page(frame) if storage(frame) else None
 
@@ -436,6 +456,9 @@ class Town:
             self.dev.key('M');pause(.8)
             frame=self.app.frame()
             info=analyze(frame)
+        if uncover_difficulty(self.dev,frame,info):
+            frame=self.app.frame()
+            info=analyze(frame)
         if not info['inferno']:return self.wait_state("不是炼狱世界地图")
         if info['gray4'] and info['go']:
             self.advance('enter');return
@@ -462,6 +485,30 @@ class Town:
             info=analyze(frame)
         pos=info['node']
         if not info['inferno'] or not pos:return self.wait_state('地图中未定位灰 4')
+        # A tooltip at the upper left can cover both difficulty anchors.
+        # Recenter once, and locate the pin afresh before even hovering it.
+        if corner_pin(info):
+            if self.s.get('corner_adjusted'):
+                return self.wait_state("灰 4 标记仍遮挡难度，未重复拖动")
+            start,end=(794,556),(1124,796)
+            self.dev.hover(start)
+            check=analyze(self.app.frame())
+            if (not self.dev.owns(start) or not self.dev.owns(end)
+                    or not corner_pin(check) or check['node']!=pos):
+                return self.wait_state("灰 4 标记移动，等待重新核对")
+            self.dev.check()
+            self.s['corner_adjusted']=True
+            self.app.persist()
+            if not self.dev.ctrl.post_swipe(*start,*end,620).wait().succeeded:
+                return self.wait_state("灰 4 标记平移未确认")
+            self.dev.sent()
+            pause(1.5)
+            frame=self.app.frame()
+            info=analyze(frame)
+            pos=info['node']
+            if not info['inferno'] or not pos or corner_pin(info):
+                return self.wait_state("等待灰 4 标记离开难度栏")
+        self.s.pop('corner_adjusted',None)
         self.app.evidence_frame('node',frame)
         self.dev.hover(pos)
         pause(.25)

@@ -8,7 +8,7 @@ import time
 from . import merchant, rift_vision as rv, vision as vis
 from .farm import pause
 from .mapnav import analyze
-from .town import roof, right_panel, channel
+from .town import roof, right_panel, channel, uncover_difficulty
 
 
 STAGES = frozenset({"farm", "full", "return", "route_return", "wait_town", "wait_end",
@@ -174,6 +174,9 @@ def step(w, frame):
     if intent and time.time()-intent["when"]<23:
         return _wait(w,"等待原导航请求返回，未重复点击")
     state=analyze(frame)
+    if not intent and uncover_difficulty(w.dev,frame,state):
+        frame=f.frame()
+        state=analyze(frame)
     if not (clear_town(frame) or state["map"] and state["inferno"]):
         return _wait(w,"尚未确认雪城、地图或战场，保留当前界面",12)
     pause(.35)

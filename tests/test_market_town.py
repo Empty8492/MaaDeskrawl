@@ -20,6 +20,30 @@ def market():
 
 
 class OpenMarket(TestCase):
+    def test_tooltip_only_moves_mouse_and_never_implies_difficulty(self):
+        dev=Mock()
+        im=market()
+        with patch.object(town,"pause"),patch.object(town.vis,"locate",return_value=(.94,(591,370))), \
+             patch("deskrawl.mapnav._hovering_gray4",return_value=True):
+            self.assertTrue(town.uncover_difficulty(dev,im,{"map":True,"inferno":False}))
+            self.assertFalse(town.uncover_difficulty(dev,im,{"map":False,"inferno":False}))
+            self.assertFalse(town.uncover_difficulty(dev,im,{"map":True,"inferno":True}))
+            dev.hover.assert_called_once_with((959,390))
+            dev.click.assert_not_called()
+
+    def test_corner_adjustment_needs_relocated_pin(self):
+        app=Mock(session={"pans":4})
+        job=town.Town(app)
+        job.wait_state=Mock()
+        corner=dict(map=True,inferno=True,gray4=False,node=(592,468))
+        self.assertFalse(town.corner_pin({**corner,"node":(888,684)}))
+        with patch.object(town,"pause"),patch.object(town.vis,"near",return_value=False), \
+             patch.object(town,"analyze",return_value=corner):
+            job.do_map(market())
+            job.do_map(market())
+        app.dev.ctrl.post_swipe.assert_called_once_with(794,556,1124,796,620)
+        app.dev.click.assert_not_called()
+
     def test_new_menu_rechecks_title_trade_and_exit_at_one_position(self):
         im=market()
         x=town.market_vault(im)[0]-539
