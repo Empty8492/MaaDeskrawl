@@ -46,6 +46,23 @@ def _material(frame, index, quality=None, level=10):
                     cv2.FONT_HERSHEY_SIMPLEX, .36, (221, 240, 248), 1)
 
 
+def _bow(cell):
+    green = (88, 171, 51)
+    for x, y0, y1 in ((18, 43, 51), (19, 42, 52), (20, 43, 53), (21, 45, 53), (22, 48, 55)):
+        cell[y0:y1, x] = green
+    cell[13:22, 31:35] = green
+    cell[6:13, 43:51] = (174, 179, 183)
+    cell[55:59, 21:31] = (174, 179, 183)
+
+
+def _axe(cell):
+    cell[50:57, 4:9] = (24, 31, 37)
+    for y0, y1, x0, x1 in ((49, 55, 8, 12), (54, 59, 11, 15), (12, 23, 29, 37), (22, 31, 41, 52)):
+        cell[y0:y1, x0:x1] = (174, 179, 183)
+    cell[43:50, 16:22] = (58, 88, 131)
+    cell[35:43, 23:32] = (58, 88, 131)
+
+
 def _forge(quality=None, result=None, *, levels=(10,) * 9, result_level=10):
     frame = np.full((616, 553, 3), (37, 42, 51), dtype=np.uint8)
     _close(frame, 531, 21)
@@ -226,6 +243,27 @@ class ForgeTests(unittest.TestCase):
         cell[51:59, 7:19] = (30, 48, 191)
         panel = read_forge(frame, _reader())
         self.assertEqual(set(panel.buttons), {"close"})
+
+    def test_bow_limb_and_axe_grip_require_clean_corner_and_complete_art(self):
+        for draw, support in ((_bow, (55, 59, 21, 31)), (_axe, (12, 23, 29, 37))):
+            x, y = _ORIGINS[1]
+            frame = _forge("优秀")
+            draw(frame[y:y + 65, x:x + 65])
+            with self.subTest(art=draw.__name__):
+                panel = read_forge(frame, _preview_reader("优秀"))
+                self.assertEqual(panel.page, "ready")
+
+                h0, h1, w0, w1 = support
+                partial = frame.copy()
+                partial[y + h0:y + h1, x + w0:x + w1] = _COLORS["优秀"][1]
+                self.assertEqual(set(read_forge(partial, _reader()).buttons), {"close"})
+
+                for (xp, yp), color in (((6, 49), (35, 55, 192)), ((6, 49), (48, 174, 56)),
+                                        ((4, 54), (17, 18, 22)), ((52, 7), (34, 116, 188))):
+                    with self.subTest(mark=color):
+                        marked = frame.copy()
+                        marked[y + yp:y + yp + 9, x + xp:x + xp + 9] = color
+                        self.assertEqual(set(read_forge(marked, _reader()).buttons), {"close"})
 
     def test_bad_ocr_or_preview_cannot_authorize_combine(self):
         frame = _forge("普通")

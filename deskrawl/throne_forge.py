@@ -95,17 +95,25 @@ def _empty_slot(cell, *, material=False):
 def _clear_corners(cell, quality):
     # Equipment art extends into the middle of an edge. Check the reserved
     # corner regions separately from the level badge and from the art.
-    corners = ((cell[6:14, 5:12], .55), (cell[6:11, 57:61], .30), (cell[50:59, 4:9], .25))
+    corners = ((cell[6:14, 5:12], .55), (cell[6:11, 57:61], .30))
     if any(_background(corner, quality).mean() < coverage for corner, coverage in corners):
+        return False
+    lower_left_clear = _background(cell[50:59, 4:9], quality).mean() >= .25
+    if not lower_left_clear and (quality != "优秀" or not _axe_grip(cell, quality)):
         return False
     for bottom_left, corner in ((False, cell[5:19, 5:20]), (False, cell[5:19, 45:60]),
                                 (True, cell[43:60, 5:20])):
         b, g, r = np.moveaxis(corner.astype(np.int16), -1, 0)
         red = (r >= 145) & (r - g >= 70) & (r - b >= 66)
         green = (g >= 135) & (g - r >= 39) & (g - b >= 43)
-        if np.count_nonzero(red | green) >= 7 and (
-            not bottom_left or green.any() or not _sword_grip(cell, red, g - b)
-        ):
+        if np.count_nonzero(red | green) < 7:
+            continue
+        if not bottom_left or not lower_left_clear:
+            return False
+        if green.any():
+            if red.any() or quality != "优秀" or not _bow_limb(cell, green, quality):
+                return False
+        elif not _sword_grip(cell, red, g - b):
             return False
     # A lock in the far top right will usually be amber or a dark badge.
     b, g, r = np.moveaxis(cell[5:17, 51:61].astype(np.int16), -1, 0)
@@ -114,14 +122,52 @@ def _clear_corners(cell, quality):
 
 def _sword_grip(cell, red, green_minus_blue):
     # The sword's orange grip enters the lower-left check from the blade.
-    # It is the only accepted colored cluster there, and must lead to the
-    # diagonal run of pale steel across the artwork.
+    # The cluster must lead to the diagonal run of pale steel across the art.
     x, y, w, h = cv2.boundingRect(red.astype(np.uint8))
     if (not (6 <= x <= 9 and y <= 2 and 6 <= w <= 10 and 7 <= h <= 12)
             or not 15 <= np.count_nonzero(red) <= 55 or np.any(green_minus_blue[red] < 32)):
         return False
     blade = (cell[7:15, 46:56], cell[17:25, 36:46], cell[28:36, 25:35], cell[33:41, 19:29])
-    return all(((band.min(axis=2) >= 125) & (np.ptp(band, axis=2) <= 36)).mean() >= .32 for band in blade)
+    return all(_steel(band).mean() >= .32 for band in blade)
+
+
+def _steel(band):
+    return (band.min(axis=2) >= 125) & (np.ptp(band, axis=2) <= 36)
+
+
+def _bow_limb(cell, corner, quality):
+    # The corner contains only the edge of one green curve. Find the whole
+    # curve across the corner boundary and verify the upper limb and both tips.
+    x, y, w, h = cv2.boundingRect(corner.astype(np.uint8))
+    if not (x >= 12 and x + w == 15 and y <= 1 and 6 <= h <= 12):
+        return False
+    b, g, r = np.moveaxis(cell.astype(np.int16), -1, 0)
+    green = (g >= 135) & (g - r >= 39) & (g - b >= 43)
+    _, components, stats, _ = cv2.connectedComponentsWithStats(green.astype(np.uint8))
+    labels = np.unique(components[43:60, 5:20][corner])
+    if len(labels) != 1:
+        return False
+    x, y, w, h, area = stats[labels[0]]
+    return (17 <= x <= 19 and 40 <= y <= 44 and 4 <= w <= 7 and 11 <= h <= 15 and 24 <= area <= 47
+            and green[12:23, 29:37].mean() >= .30 and _steel(cell[6:13, 43:51]).mean() >= .42
+            and _steel(cell[55:59, 21:31]).mean() >= .60
+            and _background(cell[44:59, 5:10], quality).mean() >= .82
+            and _background(cell[50:59, 12:16], quality).mean() >= .80)
+
+
+def _axe_grip(cell, quality):
+    # The diagonal shaft ends inside the usual blank region. Check the open
+    # areas along its edge and the metal cap, shaft and opposing blades.
+    clearance = ((cell[43:50, 5:10], .78), (cell[57:60, 4:6], .50), (cell[59:61, 5:8], .60))
+    if any(_background(part, quality).mean() < minimum for part, minimum in clearance):
+        return False
+    metal = ((cell[49:55, 8:12], .46), (cell[54:59, 11:15], .35),
+             (cell[12:23, 29:37], .55), (cell[22:31, 41:52], .37))
+    if any(_steel(part).mean() < minimum for part, minimum in metal):
+        return False
+    b, g, r = np.moveaxis(cell.astype(np.int16), -1, 0)
+    wood = (r >= 73) & (r - g >= 14) & (g - b >= 9)
+    return wood[43:50, 16:22].mean() >= .54 and wood[35:43, 23:32].mean() >= .38
 
 
 def _badge(cell):
